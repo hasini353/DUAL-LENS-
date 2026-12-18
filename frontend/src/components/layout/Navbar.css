@@ -410,6 +410,43 @@
   background-color: #fef2f2;
 }
 
+.navbar__date-menu {
+  min-width: 230px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.navbar__date-heading {
+  padding: 0.35rem 0.625rem 0.2rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.navbar__date-input-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.625rem;
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 0.2rem;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.navbar__date-input {
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 0.2rem 0.4rem;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  background: var(--surface-subtle);
+}
+
 @media (max-width: 1024px) {
   .navbar__sidebar-toggle {
     display: inline-flex;

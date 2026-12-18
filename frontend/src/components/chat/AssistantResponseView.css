@@ -420,3 +420,30 @@
   font-size: 0.65rem;
   color: var(--text-secondary);
 }
+
+.assistant-card__evidence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--radius-pill);
+  background-color: #effaf9;
+  border: 1px solid rgba(0, 157, 145, 0.26);
+  color: #0e6f67;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.assistant-card__conflict-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background-color: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}

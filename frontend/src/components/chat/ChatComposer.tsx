@@ -15,7 +15,7 @@ import {
   Paperclip,
   X,
 } from 'lucide-react';
-import type { SupportedLanguage } from '../../types/conversation';
+import type { LanguagePreference } from '../../types/conversation';
 import './ChatComposer.css';
 
 interface SelectedFileItem {
@@ -32,7 +32,7 @@ type VoiceStatus =
 
 export interface ChatComposerProps {
   isGenerating: boolean;
-  selectedLanguage?: SupportedLanguage;
+  selectedLanguage?: LanguagePreference;
   onSubmitQuery: (query: string, attachmentNames: string[]) => void;
 }
 
@@ -144,7 +144,7 @@ function extractSessionTranscript(results: ArrayLike<BrowserSpeechResult>): {
 
 export function ChatComposer({
   isGenerating,
-  selectedLanguage = 'EN',
+  selectedLanguage = 'AUTO',
   onSubmitQuery,
 }: ChatComposerProps) {
   const [query, setQuery] = useState<string>('');

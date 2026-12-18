@@ -33,7 +33,7 @@ const COURTESY_PAT =
 const OUT_OF_SCOPE_PATTERNS = [
   /\b(weather|forecast|cricket|ipl|movie|recipe|bitcoin|stock\s+tip|crypto|horoscope)\b/i,
   /\b(instagram|facebook|whatsapp|youtube|netflix|spotify|tiktok|snapchat|gmail|quantum|physics|poem|poetry|essay|celebrity|politics|election)\b/i,
-  /\b(hdfc|icici|sbi|axis\s+bank|kotak)\s+(rate|charges|account|card)\b/i,
+  /\b(hdfc|icici|sbi|axis\s+bank|kotak|yes\s+bank|indusind|pnb)\b.*\b(rate|rates|charges|fee|fees|account|card|loan|fd)\b/i,
 ];
 const COMPARISON_PAT = /\b(compare|difference|versus|vs|between|tulna|suitable\s+for\s+me)\b/i;
 const FACT_PAT =
@@ -336,10 +336,53 @@ function parseMarkdownToBlocks(markdown: string): AssistantSectionBlock[] {
   return blocks.length > 0 ? blocks : [{ type: 'paragraph', text: markdown.trim() }];
 }
 
+const APPROVED_URL_HOSTS = new Set(['au.bank.in', 'www.au.bank.in', 'aubank.in', 'www.aubank.in']);
+
+function isApprovedCitationHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return APPROVED_URL_HOSTS.has(host) || host.endsWith('.au.bank.in');
+  } catch {
+    return false;
+  }
+}
+
+function tokenizeClaimForGrounding(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9\u0900-\u097f]{3,}/g) ?? []).filter(
+    (w) =>
+      ![
+        'the',
+        'and',
+        'for',
+        'with',
+        'from',
+        'that',
+        'this',
+        'your',
+        'you',
+        'are',
+        'was',
+        'can',
+        'may',
+        'has',
+        'have',
+        'not',
+        'only',
+        'per',
+        'bank',
+        'aubank',
+      ].includes(w),
+  );
+}
+
 export class LocalCompassOrchestrator {
   private readonly retriever = new HybridRetriever();
   private readonly rateLimiter: SlidingWindowRateLimiter;
   private readonly cache = new Map<string, ChatResponse>();
+  private cachedOllamaModel: string | null = null;
+  private ollamaProbeExpiresAt = 0;
+  private activeOllamaRequests = 0;
+  private readonly maxConcurrentOllama = 2;
 
   constructor(
     private readonly config: LocalServerConfig,
@@ -355,49 +398,126 @@ export class LocalCompassOrchestrator {
     this.cache.clear();
   }
 
+  private async resolveOllamaModel(): Promise<string | null> {
+    if (this.config.llmProvider === 'local_grounded') return null;
+    const now = Date.now();
+    if (now < this.ollamaProbeExpiresAt) {
+      return this.cachedOllamaModel;
+    }
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1500);
+      const resp = await fetch(`${this.config.ollamaBaseUrl.replace(/\/$/, '')}/api/tags`, {
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!resp.ok) {
+        this.cachedOllamaModel = null;
+        this.ollamaProbeExpiresAt = now + 15000;
+        return null;
+      }
+      const data = (await resp.json()) as { models?: Array<{ name?: string }> };
+      const names = (data.models ?? []).map((m) => m.name).filter((n): n is string => Boolean(n));
+      if (names.length === 0) {
+        this.cachedOllamaModel = null;
+        this.ollamaProbeExpiresAt = now + 15000;
+        return null;
+      }
+      const preferred = names.find((n) => n === this.config.ollamaModel)
+        ?? names.find((n) => n.startsWith(this.config.ollamaModel.split(':')[0]))
+        ?? names[0];
+      this.cachedOllamaModel = preferred;
+      this.ollamaProbeExpiresAt = now + 30000;
+      return preferred;
+    } catch {
+      this.cachedOllamaModel = null;
+      this.ollamaProbeExpiresAt = now + 15000;
+      return null;
+    }
+  }
+
+  async getActiveLlmLabel(): Promise<string> {
+    const model = await this.resolveOllamaModel();
+    return model ? `ollama (${model})` : 'local_grounded';
+  }
+
   private async tryGenerateWithOllama(
     query: string,
     language: SupportedLanguage,
     hits: RetrievalHit[],
     facts: StructuredFact[],
     session: SessionState,
-  ): Promise<string | null> {
-    if (this.config.llmProvider !== 'ollama') return null;
+    isPersonalizedAdvice: boolean,
+    hasConflict: boolean,
+  ): Promise<{ text: string; model: string } | null> {
+    if (this.activeOllamaRequests >= this.maxConcurrentOllama) {
+      return null;
+    }
+    const model = await this.resolveOllamaModel();
+    if (!model) return null;
+    this.activeOllamaRequests += 1;
+    let timeout: NodeJS.Timeout | undefined;
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 20000);
+      timeout = setTimeout(() => controller.abort(), 55000);
       const evidence = hits
-        .slice(0, 3)
+        .slice(0, 2)
         .map(
           (h, i) =>
-            `[DOC ${i + 1}] ${h.document.title} (${h.document.canonical_url}, effective ${h.document.effective_date}): ${h.document.clean_text.slice(0, 1000)}`,
+            `[DOC ${i + 1}] ${h.document.title} (effective ${h.document.effective_date}): ${h.document.clean_text.slice(0, 750)}`,
         )
         .join('\n');
       const factLines = facts
-        .slice(0, 4)
-        .map((f) => `- ${f.product_name} | ${f.metric_name}: ${f.metric_value} (${f.effective_date})`)
+        .slice(0, 3)
+        .map((f) => `- ${f.product_name} | ${f.metric_name}: ${f.metric_value}`)
         .join('\n');
       const historyLines = session.turns
-        .slice(-3)
-        .map((t, idx) => `Turn ${idx + 1}: ${t.query} (Topic: ${t.category})`)
+        .slice(-2)
+        .map((t, idx) => `Turn ${idx + 1}: ${t.query}`)
         .join('\n');
+
+      const languageGuide =
+        language === 'HI'
+          ? 'Reply naturally in concise Hindi (Devanagari).'
+          : language === 'Hinglish'
+            ? 'Reply naturally in friendly Hinglish (Roman Hindi + simple English).'
+            : 'Reply in warm, clear, concise English.';
+
+      const extraRules = [
+        isPersonalizedAdvice
+          ? 'Note briefly this is general product info, not personal financial advice.'
+          : '',
+        hasConflict
+          ? 'Note that conflicting active sources are never blended.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
 
       const resp = await fetch(`${this.config.ollamaBaseUrl.replace(/\/$/, '')}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          model: this.config.ollamaModel,
+          model,
           stream: false,
-          options: { num_predict: this.config.maxOutputTokens, temperature: 0.1 },
+          keep_alive: '15m',
+          options: {
+            num_predict: Math.min(this.config.maxOutputTokens, 160),
+            num_ctx: 2048,
+            temperature: 0.25,
+          },
           messages: [
             {
               role: 'system',
-              content: `You are AU Compass, a helpful conversational assistant for AU Small Finance Bank. Answer ONLY from the provided evidence and facts in ${language}. Write in a clear, friendly, ChatGPT-like style: start with a direct 1-2 sentence answer, use short bullet points, explain any banking terms (like AMB, AQB, MITC, vKYC) in simple words, and state the latest effective/updated date from the evidence. Never invent fees, rates, or perform transactions.`,
+              content:
+                `You are AU Compass for AU Small Finance Bank. ${languageGuide} ` +
+                `Give a direct 1-2 sentence answer plus 2-3 short bullet points using ONLY the provided Evidence and Facts. ` +
+                `Keep response under 110 words. Never invent numbers, ask for OTP/PIN, or claim transactions. ${extraRules}`,
             },
             {
               role: 'user',
-              content: `${historyLines ? `Recent Conversation:\n${historyLines}\n\n` : ''}Question: ${query}\n\nEvidence:\n${evidence}\n\nFacts:\n${factLines || 'None'}`,
+              content: `${historyLines ? `Prior context:\n${historyLines}\n\n` : ''}Question: ${query}\n\nEvidence:\n${evidence}\n\nFacts:\n${factLines || 'None'}`,
             },
           ],
         }),
@@ -405,9 +525,13 @@ export class LocalCompassOrchestrator {
       clearTimeout(timeout);
       if (!resp.ok) return null;
       const data = (await resp.json()) as { message?: { content?: string } };
-      return data.message?.content?.trim() || null;
+      const content = data.message?.content?.trim();
+      return content ? { text: content, model } : null;
     } catch {
       return null;
+    } finally {
+      if (timeout) clearTimeout(timeout);
+      this.activeOllamaRequests = Math.max(0, this.activeOllamaRequests - 1);
     }
   }
 
@@ -437,6 +561,7 @@ export class LocalCompassOrchestrator {
     hits: RetrievalHit[],
     facts: StructuredFact[],
     guardFlags: string[],
+    route: QueryRoute = 'rag',
   ): VerificationSummary {
     if (hits.length === 0) {
       return {
@@ -447,22 +572,58 @@ export class LocalCompassOrchestrator {
         has_conflict_warning: false,
         conflict_details: null,
         guardrail_flags: guardFlags,
+        engine_mode: 'guardrail',
+        facts_matched: facts.length,
+        citation_domains_verified: true,
+        unsupported_claims: [],
       };
     }
-    const corpus = [
-      ...hits.map((h) => h.document.clean_text),
-      ...facts.map((f) => `${f.metric_name} ${f.metric_value}`),
-    ]
-      .join(' ')
-      .toLowerCase()
-      .replaceAll(' ', '');
+    const rawCorpus = [
+      ...hits.map((h) => `${h.document.title} ${h.document.clean_text}`),
+      ...facts.map((f) => `${f.product_name} ${f.metric_name} ${f.metric_value} ${f.conditions}`),
+    ].join(' ');
+    const corpusLower = rawCorpus.toLowerCase();
+    const corpusCompact = corpusLower.replaceAll(' ', '');
+    const corpusTokens = new Set(tokenizeClaimForGrounding(rawCorpus));
 
     const nums = plainText.match(NUMERIC_TOKEN_RE) ?? [];
     const supportedNums = nums.filter((n) =>
-      corpus.includes(n.toLowerCase().replaceAll(' ', '')),
+      corpusCompact.includes(n.toLowerCase().replaceAll(' ', '')),
     ).length;
 
+    // Sentence/claim-level grounding check beyond numeric tokens
+    const candidateClaims = plainText
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((s) => s.replace(/^[-*•#\s]+/, '').trim())
+      .filter(
+        (s) =>
+          s.length >= 20 &&
+          !s.startsWith('Note:') &&
+          !s.startsWith('Heads up:') &&
+          !s.endsWith(':'),
+      );
+
+    const unsupportedClaims: string[] = [];
+    let supportedClaimCount = 0;
+    for (const claim of candidateClaims) {
+      const claimTokens = tokenizeClaimForGrounding(claim);
+      if (claimTokens.length === 0) {
+        supportedClaimCount += 1;
+        continue;
+      }
+      const overlap = claimTokens.filter((t) => corpusTokens.has(t)).length;
+      const ratio = overlap / claimTokens.length;
+      if (ratio >= 0.2 || corpusLower.includes(claim.toLowerCase().slice(0, 32))) {
+        supportedClaimCount += 1;
+      } else {
+        unsupportedClaims.push(claim.slice(0, 120));
+      }
+    }
+
     const hitUrls = new Set(hits.map((h) => h.document.canonical_url));
+    const citationDomainsVerified = hits.every((h) =>
+      isApprovedCitationHost(h.document.canonical_url),
+    );
     const matchedConflicts = this.store
       .listConflicts()
       .filter(
@@ -471,17 +632,34 @@ export class LocalCompassOrchestrator {
           c.source_urls.some((u) => hitUrls.has(u)),
       );
 
+    const claimsChecked = Math.max(1, nums.length + candidateClaims.length);
+    const claimsSupported = supportedNums + supportedClaimCount;
+    const engineMode =
+      facts.length > 0 && (route === 'hybrid' || hits.length > 0)
+        ? route === 'facts'
+          ? 'structured_facts'
+          : 'dual_engine'
+        : 'hybrid_rag';
+
     return {
-      grounded: hits[0].score > 0 && supportedNums === nums.length,
+      grounded:
+        hits[0].score > 0 &&
+        supportedNums === nums.length &&
+        citationDomainsVerified &&
+        unsupportedClaims.length === 0,
       evidence_score: hits[0].score,
-      claims_checked: Math.max(1, nums.length + Math.min(hits.length, 2)),
-      claims_supported: supportedNums + Math.min(hits.length, 2),
+      claims_checked: claimsChecked,
+      claims_supported: claimsSupported,
       has_conflict_warning: matchedConflicts.length > 0,
       conflict_details:
         matchedConflicts.length > 0
           ? matchedConflicts.map((c) => `${c.metric_name} (${c.values.join(' vs ')})`).join('; ')
           : null,
       guardrail_flags: guardFlags,
+      engine_mode: engineMode,
+      facts_matched: facts.length,
+      citation_domains_verified: citationDomainsVerified,
+      unsupported_claims: unsupportedClaims,
     };
   }
 
@@ -498,7 +676,9 @@ export class LocalCompassOrchestrator {
         ? detectedLang
         : req.preferred_language;
 
-    const guard = evaluateInputGuard(req.query);
+    const attachmentCombined = (req.attachment_names ?? []).slice(0, 10).join(' ');
+    const guardInput = attachmentCombined ? `${req.query}\n${attachmentCombined}` : req.query;
+    const guard = evaluateInputGuard(guardInput);
     if (!guard.allowed) {
       const latencyMs = Number((performance.now() - startMs).toFixed(2));
       const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, false);
@@ -858,14 +1038,17 @@ export class LocalCompassOrchestrator {
 
     const topDoc = hits[0].document;
     const preCheck = this.verifyGrounding('', hits, facts, []);
-    const ollamaText = await this.tryGenerateWithOllama(
+    const ollamaResult = await this.tryGenerateWithOllama(
       guard.redactedQuery,
       responseLang,
       hits,
       facts,
       session,
+      plan.isPersonalizedAdvice,
+      preCheck.has_conflict_warning,
     );
-    const activeProvider = ollamaText ? 'ollama' : this.config.llmProvider;
+    const ollamaText = ollamaResult?.text ?? null;
+    const activeProvider = ollamaResult ? `ollama (${ollamaResult.model})` : 'local_grounded';
 
     const readable = extractReadableSummary(topDoc.clean_text, responseLang);
     const blocks: AssistantSectionBlock[] = ollamaText
@@ -953,6 +1136,23 @@ export class LocalCompassOrchestrator {
       });
     }
 
+    // Fuse Path B (Structured Banking Fact Engine) directly into visible verified fact cards
+    if (facts.length > 0 && (plan.route === 'facts' || plan.route === 'hybrid' || Boolean(req.requested_date))) {
+      blocks.push({
+        type: 'cards',
+        items: facts.slice(0, 3).map((f) => ({
+          id: f.fact_id,
+          title: `${f.product_name} · ${f.metric_name}`,
+          category: `Fact Engine · v${f.doc_version} (${f.status})`,
+          summary: f.metric_value,
+          highlights: [
+            { label: 'Effective Date', value: formatFriendlyDate(f.effective_date) },
+            ...(f.conditions ? [{ label: 'Rule / Scope', value: f.conditions }] : []),
+          ],
+        })),
+      });
+    }
+
     if (req.attachment_names && req.attachment_names.length > 0) {
       blocks.push({
         type: 'paragraph',
@@ -969,9 +1169,19 @@ export class LocalCompassOrchestrator {
 
     const plainText = ollamaText
       ? ollamaText
-      : [readable.primaryText, ...keyPoints, ...glossaryItems, ...facts.slice(0, 2).map((f) => f.metric_value)].join(' ');
+      : [
+          readable.primaryText,
+          ...keyPoints,
+          ...facts.slice(0, 3).map((f) => `${f.product_name} ${f.metric_name}: ${f.metric_value}`),
+        ].join(' ');
     const safeOut = validateOutputSafety(plainText);
-    const verification = this.verifyGrounding(plainText, hits, facts, safeOut.flags);
+    const verification = this.verifyGrounding(
+      plainText,
+      hits,
+      facts,
+      safeOut.flags,
+      plan.route,
+    );
     const citations = this.buildCitations(hits.slice(0, 3));
 
     session.lastCategory = topDoc.category;
@@ -995,6 +1205,17 @@ export class LocalCompassOrchestrator {
       true,
     );
 
+    const engineBadge =
+      verification.engine_mode === 'dual_engine'
+        ? 'Dual-Engine (RAG + Facts)'
+        : verification.engine_mode === 'structured_facts'
+          ? 'Fact Engine'
+          : 'Hybrid RAG';
+    const llmTag = ollamaResult ? ` · ${ollamaResult.model}` : '';
+    const pointInTimeNote = req.requested_date
+      ? ` · Historical lookup (${req.requested_date}): v${topDoc.version} ${topDoc.status}`
+      : '';
+
     const response: ChatResponse = {
       api_version: this.config.apiVersion,
       conversation_id: conversationId,
@@ -1005,10 +1226,14 @@ export class LocalCompassOrchestrator {
       category: topDoc.category,
       updated_date: topDoc.effective_date,
       verification_label: verification.grounded
-        ? `Verified from ${citations.length} official AU Bank page(s)`
+        ? `Verified · ${engineBadge}${llmTag} · ${citations.length} official page(s)`
         : 'Partial match — please double-check the official AU Bank link',
       verification_note:
-        `Information updated / effective as of ${formatFriendlyDate(topDoc.effective_date)}` +
+        `Effective as of ${formatFriendlyDate(topDoc.effective_date)} (v${topDoc.version} · ${topDoc.status})` +
+        pointInTimeNote +
+        (verification.facts_matched
+          ? ` · ${verification.facts_matched} validated fact(s) fused`
+          : '') +
         (verification.has_conflict_warning
           ? ` · Conflict notice: ${verification.conflict_details}`
           : ''),
@@ -1027,7 +1252,11 @@ export class LocalCompassOrchestrator {
       cache_hit: false,
     };
 
-    if (!plan.usedContext && this.cache.size < 256) {
+    const shouldCache =
+      !plan.usedContext &&
+      this.cache.size < 256 &&
+      (this.config.llmProvider === 'local_grounded' || ollamaResult !== null || !this.cachedOllamaModel);
+    if (shouldCache) {
       this.cache.set(cacheKey, response);
     }
 

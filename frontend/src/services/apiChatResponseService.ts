@@ -1,6 +1,7 @@
 import type {
   AssistantResponsePayload,
   AssistantSectionBlock,
+  LanguagePreference,
   SourceCitation,
   SupportedLanguage,
 } from '../types/conversation';
@@ -12,9 +13,15 @@ import {
 } from './chatResponseService';
 import { getCitationsForFixture, TRUSTED_AU_BANK_SOURCES } from './trustedSources';
 
-const API_BASE_URL = (
+const RAW_API_BASE_URL = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
   'http://localhost:8000'
+).trim();
+
+const API_BASE_URL = (
+  /^https?:\/\//i.test(RAW_API_BASE_URL)
+    ? RAW_API_BASE_URL
+    : `https://${RAW_API_BASE_URL}`
 ).replace(/\/$/, '');
 
 const CREDENTIAL_PATTERNS = [
@@ -40,7 +47,7 @@ const OUT_OF_SCOPE_PATTERNS = [
 ];
 
 export interface ExtendedChatQueryRequest extends ChatQueryRequest {
-  preferredLanguage?: SupportedLanguage | 'AUTO';
+  preferredLanguage?: LanguagePreference;
   requestedDate?: string | null;
 }
 
@@ -56,8 +63,21 @@ interface BackendCitationDTO {
   relevance_score?: number;
 }
 
+interface BackendVerificationDTO {
+  grounded: boolean;
+  evidence_score: number;
+  claims_checked: number;
+  claims_supported: number;
+  has_conflict_warning: boolean;
+  conflict_details: string | null;
+  engine_mode?: 'dual_engine' | 'structured_facts' | 'hybrid_rag' | 'guardrail';
+  facts_matched?: number;
+  citation_domains_verified?: boolean;
+}
+
 interface BackendChatResponseDTO {
   decision: 'answer' | 'clarify' | 'refuse' | 'escalate';
+  route?: string;
   detected_language: SupportedLanguage;
   response_language: SupportedLanguage;
   category: string;
@@ -68,6 +88,7 @@ interface BackendChatResponseDTO {
   citations: BackendCitationDTO[];
   show_citations?: boolean;
   follow_up_questions: string[];
+  verification?: BackendVerificationDTO;
   latency_ms: number;
   estimated_cost_usd: number;
 }
@@ -410,6 +431,8 @@ export const apiChatResponseService: ChatResponseService & {
         category: data.category,
         updatedDate:
           data.updated_date ?? mappedCitations[0]?.effectiveDate ?? undefined,
+        requestedDate: request.requestedDate ?? null,
+        route: data.route,
         verificationLabel: data.verification_label,
         verificationNote: data.verification_note,
         blocks: data.blocks,
@@ -418,6 +441,19 @@ export const apiChatResponseService: ChatResponseService & {
         followUpQuestions: data.follow_up_questions ?? [],
         detectedLanguage: data.detected_language,
         decision: data.decision,
+        verification: data.verification
+          ? {
+              grounded: data.verification.grounded,
+              evidenceScore: data.verification.evidence_score,
+              claimsChecked: data.verification.claims_checked,
+              claimsSupported: data.verification.claims_supported,
+              hasConflictWarning: data.verification.has_conflict_warning,
+              conflictDetails: data.verification.conflict_details,
+              engineMode: data.verification.engine_mode,
+              factsMatched: data.verification.facts_matched,
+              citationDomainsVerified: data.verification.citation_domains_verified,
+            }
+          : undefined,
         latencyMs: data.latency_ms,
         estimatedCostUsd: data.estimated_cost_usd,
       };

@@ -262,10 +262,10 @@ export function AuthModal({
           </h2>
           <p className="auth-modal__subtitle">
             {mode === 'login'
-              ? 'Sign in to keep your AU Compass chats and preferences synced.'
+              ? 'Demo preference profile stored locally in your browser (not connected to AU NetBanking).'
               : mode === 'signup'
-                ? 'Save your conversation history, pinned chats, and language preference.'
-                : 'Enter your registered email to reset your AU Compass password.'}
+                ? 'Save your local conversation history, pinned chats, and language preference in this browser.'
+                : 'Reset your local AU Compass browser demo profile password.'}
           </p>
         </div>
 

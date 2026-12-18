@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from urllib.parse import urlparse
 
@@ -22,6 +23,21 @@ def is_approved_url(url: str, allowed_domains: list[str]) -> bool:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return False
     host = parsed.hostname.lower() if parsed.hostname else ""
+    if not host:
+        return False
+    # Block literal private, loopback, link-local, or metadata IP addresses unless explicitly listed
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+        ) and host not in allowed_domains:
+            return False
+    except ValueError:
+        pass
     return any(host == dom or host.endswith(f".{dom}") for dom in allowed_domains)
 
 

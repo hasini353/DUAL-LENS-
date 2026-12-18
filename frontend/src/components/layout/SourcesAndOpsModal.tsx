@@ -17,12 +17,16 @@ import './SourcesAndOpsModal.css';
 
 interface CrawlStatusDTO {
   job_id: string;
+  trigger?: string;
   status: string;
   last_successful_update: string | null;
   next_scheduled_refresh: string;
   urls_indexed: number;
   stale_documents: number;
   unresolved_conflicts: number;
+  auto_refresh_enabled?: boolean;
+  auto_refresh_interval_seconds?: number;
+  auto_refresh_mode?: 'seed_snapshot' | 'live_sitemap';
 }
 
 interface AdminMetricsDTO {
@@ -37,6 +41,30 @@ interface AdminMetricsDTO {
     avg_cost_per_interaction_usd: number;
     guardrail_blocks: number;
   };
+}
+
+interface ConflictDTO {
+  conflict_id: string;
+  product_slug: string;
+  metric_name: string;
+  values: string[];
+  source_urls: string[];
+  resolution_status: string;
+}
+
+interface EvalSummaryDTO {
+  sample_size: number;
+  decision_accuracy: number;
+  grounded_rate: number;
+  hallucination_rate: number;
+  recall_at_5: number;
+  p50_latency_ms: number;
+  p95_latency_ms: number;
+}
+
+interface AdminConfigDTO {
+  active_config_version: string;
+  history: Array<{ version: string; note: string }>;
 }
 
 export interface SourcesAndOpsModalProps {
@@ -67,23 +95,85 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
   const [activeTab, setActiveTab] = useState<'sources' | 'ops' | 'embed'>('sources');
   const [crawlStatus, setCrawlStatus] = useState<CrawlStatusDTO | null>(null);
   const [metrics, setMetrics] = useState<AdminMetricsDTO | null>(null);
+  const [conflicts, setConflicts] = useState<ConflictDTO[]>([]);
+  const [factsCount, setFactsCount] = useState<number>(0);
+  const [evalSummary, setEvalSummary] = useState<EvalSummaryDTO | null>(null);
+  const [adminConfig, setAdminConfig] = useState<AdminConfigDTO | null>(null);
   const [backendOnline, setBackendOnline] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [copiedEmbed, setCopiedEmbed] = useState<boolean>(false);
-
-  const loadBackendStatus = async () => {
-    const base = getApiBaseUrl();
+  const [autoEnabled, setAutoEnabled] = useState<boolean>(true);
+  const [autoIntervalSec, setAutoIntervalSec] = useState<number>(86400);
+  const [autoMode, setAutoMode] = useState<'seed_snapshot' | 'live_sitemap'>('seed_snapshot');
+  const [scheduleSavedMsg, setScheduleSavedMsg] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [adminToken, setAdminToken] = useState<string>(() => {
     try {
-      const [crawlRes, metricsRes] = await Promise.all([
-        fetch(`${base}/api/v1/admin/crawl/status`),
-        fetch(`${base}/api/v1/admin/metrics`),
-      ]);
+      return window.sessionStorage.getItem('au_compass_admin_token') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const buildAdminHeaders = (includeJson = false): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (includeJson) headers['Content-Type'] = 'application/json';
+    if (adminToken.trim()) headers['X-Admin-Token'] = adminToken.trim();
+    return headers;
+  };
+
+  const handleAdminTokenChange = (nextToken: string) => {
+    setAdminToken(nextToken);
+    try {
+      if (nextToken) {
+        window.sessionStorage.setItem('au_compass_admin_token', nextToken);
+      } else {
+        window.sessionStorage.removeItem('au_compass_admin_token');
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+  };
+
+  const loadBackendStatus = async (syncScheduleInputs = false) => {
+    const base = getApiBaseUrl();
+    const adminHeaders = buildAdminHeaders(false);
+    try {
+      const [crawlRes, metricsRes, conflictsRes, factsRes, configRes, evalRes] =
+        await Promise.all([
+          fetch(`${base}/api/v1/admin/crawl/status`, { headers: adminHeaders }),
+          fetch(`${base}/api/v1/admin/metrics`, { headers: adminHeaders }),
+          fetch(`${base}/api/v1/admin/conflicts`, { headers: adminHeaders }),
+          fetch(`${base}/api/v1/admin/facts`, { headers: adminHeaders }),
+          fetch(`${base}/api/v1/admin/config`, { headers: adminHeaders }),
+          fetch(`${base}/api/v1/eval/summary`),
+        ]);
       if (!crawlRes.ok || !metricsRes.ok) {
         setBackendOnline(false);
         return;
       }
-      setCrawlStatus((await crawlRes.json()) as CrawlStatusDTO);
+      const nextCrawl = (await crawlRes.json()) as CrawlStatusDTO;
+      setCrawlStatus(nextCrawl);
+      if (syncScheduleInputs) {
+        setAutoEnabled(nextCrawl.auto_refresh_enabled ?? true);
+        setAutoIntervalSec(nextCrawl.auto_refresh_interval_seconds ?? 86400);
+        setAutoMode(nextCrawl.auto_refresh_mode ?? 'seed_snapshot');
+      }
       setMetrics((await metricsRes.json()) as AdminMetricsDTO);
+      if (conflictsRes.ok) {
+        setConflicts((await conflictsRes.json()) as ConflictDTO[]);
+      }
+      if (factsRes.ok) {
+        const facts = (await factsRes.json()) as unknown[];
+        setFactsCount(Array.isArray(facts) ? facts.length : 0);
+      }
+      if (configRes.ok) {
+        setAdminConfig((await configRes.json()) as AdminConfigDTO);
+      }
+      if (evalRes.ok) {
+        setEvalSummary((await evalRes.json()) as EvalSummaryDTO);
+      }
       setBackendOnline(true);
     } catch {
       setBackendOnline(false);
@@ -94,7 +184,7 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
     if (!open) {
       return;
     }
-    void loadBackendStatus();
+    void loadBackendStatus(true);
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -105,19 +195,33 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open || activeTab !== 'ops') {
+      return;
+    }
+    const pollTimer = window.setInterval(() => {
+      void loadBackendStatus(false);
+    }, 5000);
+    const tickTimer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(pollTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, [open, activeTab]);
+
   if (!open) {
     return null;
   }
 
   const handleManualRefresh = async (mode: 'seed_snapshot' | 'live_sitemap') => {
     setRefreshing(true);
+    setActionError(null);
     try {
       const res = await fetch(`${getApiBaseUrl()}/api/v1/admin/crawl/refresh`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Admin-Token': 'local-admin-dev-token',
-        },
+        headers: buildAdminHeaders(true),
         body: JSON.stringify(
           mode === 'live_sitemap'
             ? { mode: 'live_sitemap', max_urls: 500 }
@@ -127,10 +231,70 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
       if (res.ok) {
         setCrawlStatus((await res.json()) as CrawlStatusDTO);
         await loadBackendStatus();
+      } else {
+        setActionError(`Refresh rejected (HTTP ${res.status}): check X-Admin-Token.`);
       }
     } finally {
       setRefreshing(false);
     }
+  };
+
+  const handleConfigRollback = async (targetVersion: string) => {
+    setRefreshing(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/api/v1/admin/config/rollback`, {
+        method: 'POST',
+        headers: buildAdminHeaders(true),
+        body: JSON.stringify({
+          target_version: targetVersion,
+          reason: 'Triggered from AU Compass Ops Console',
+        }),
+      });
+      if (res.ok) {
+        await loadBackendStatus();
+      } else {
+        setActionError(`Rollback rejected (HTTP ${res.status}): check X-Admin-Token.`);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleSaveSchedule = async () => {
+    setRefreshing(true);
+    setScheduleSavedMsg(null);
+    setActionError(null);
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/api/v1/admin/crawl/schedule`, {
+        method: 'POST',
+        headers: buildAdminHeaders(true),
+        body: JSON.stringify({
+          enabled: autoEnabled,
+          interval_seconds: autoIntervalSec,
+          mode: autoMode,
+        }),
+      });
+      if (res.ok) {
+        const updated = (await res.json()) as CrawlStatusDTO;
+        setCrawlStatus(updated);
+        setScheduleSavedMsg(
+          autoEnabled
+            ? `Auto-trigger armed every ${autoIntervalSec >= 3600 ? `${autoIntervalSec / 3600}h` : `${autoIntervalSec}s`}`
+            : 'Auto-trigger paused',
+        );
+        await loadBackendStatus(false);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const formatCountdown = (isoDate: string): string => {
+    const diffSec = Math.max(0, Math.round((Date.parse(isoDate) - nowMs) / 1000));
+    if (diffSec < 60) return `${diffSec}s`;
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ${diffSec % 60}s`;
+    return `${Math.floor(diffSec / 3600)}h ${Math.floor((diffSec % 3600) / 60)}m`;
   };
 
   const handleCopyEmbed = async () => {
@@ -248,14 +412,44 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
 
           {activeTab === 'ops' ? (
             <div className="ops-modal__ops">
+              <div className="ops-modal__status-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                <label
+                  htmlFor="ops-admin-token"
+                  style={{ fontSize: '0.78rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                >
+                  <span>Admin Token:</span>
+                  <input
+                    id="ops-admin-token"
+                    type="password"
+                    value={adminToken}
+                    onChange={(e) => handleAdminTokenChange(e.target.value)}
+                    placeholder="Enter X-Admin-Token for mutations"
+                    className="ops-modal__select"
+                    style={{ minWidth: '220px' }}
+                    autoComplete="off"
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="ops-modal__refresh-btn"
+                  onClick={() => void loadBackendStatus(true)}
+                >
+                  <span>Connect / Reload</span>
+                </button>
+              </div>
+              {actionError ? (
+                <p className="ops-modal__intro" style={{ color: '#b91c1c', marginBottom: '0.5rem' }}>
+                  {actionError}
+                </p>
+              ) : null}
               <div className="ops-modal__status-row">
                 <span
                   className={`ops-modal__pill${backendOnline ? ' ops-modal__pill--ok' : ''}`}
                 >
                   <Database size={13} aria-hidden="true" />
                   {backendOnline
-                    ? `FastAPI Backend Online (${metrics?.environment ?? 'local'} · ${metrics?.llm_provider ?? 'local_grounded'})`
-                    : `FastAPI Backend Offline (${getApiBaseUrl()}) — Running in Client Fallback Mode`}
+                    ? `AU Compass Backend Online (${metrics?.environment ?? 'local'} · ${metrics?.llm_provider ?? 'local_grounded'})`
+                    : `AU Compass Backend Offline (${getApiBaseUrl()}) — Running in Client Fallback Mode`}
                 </span>
                 {backendOnline ? (
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -311,6 +505,14 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                     <span className="ops-modal__kpi-label">Guardrail Blocks</span>
                     <strong>{metrics.telemetry.guardrail_blocks}</strong>
                   </div>
+                  <div className="ops-modal__kpi">
+                    <span className="ops-modal__kpi-label">Structured Facts (Path B)</span>
+                    <strong>{factsCount}</strong>
+                  </div>
+                  <div className="ops-modal__kpi">
+                    <span className="ops-modal__kpi-label">Config Version</span>
+                    <strong>{metrics.config_version}</strong>
+                  </div>
                 </div>
               ) : (
                 <p className="ops-modal__intro">
@@ -319,6 +521,134 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                   latency &amp; cost-per-interaction metrics.
                 </p>
               )}
+
+              {backendOnline && crawlStatus ? (
+                <div className="ops-modal__section">
+                  <div className="ops-modal__status-row">
+                    <h3 className="ops-modal__group-title">
+                      Auto-Trigger Scheduler (Fixed Interval)
+                    </h3>
+                    <span className="ops-modal__source-desc">
+                      {crawlStatus.auto_refresh_enabled !== false
+                        ? `Next auto-trigger in ${formatCountdown(crawlStatus.next_scheduled_refresh)} (Job: ${crawlStatus.job_id})`
+                        : 'Auto-trigger paused'}
+                    </span>
+                  </div>
+                  <div className="ops-modal__schedule-bar">
+                    <label className="ops-modal__toggle" htmlFor="ops-auto-toggle">
+                      <input
+                        id="ops-auto-toggle"
+                        name="autoRefreshEnabled"
+                        type="checkbox"
+                        checked={autoEnabled}
+                        onChange={(e) => setAutoEnabled(e.target.checked)}
+                      />
+                      <span>Enable fixed-interval auto-trigger</span>
+                    </label>
+                    <select
+                      id="ops-auto-interval"
+                      name="autoRefreshInterval"
+                      aria-label="Auto-trigger interval"
+                      className="ops-modal__select"
+                      value={autoIntervalSec}
+                      onChange={(e) => setAutoIntervalSec(Number(e.target.value))}
+                    >
+                      <option value={30}>Every 30 seconds (Live Demo)</option>
+                      <option value={60}>Every 1 minute</option>
+                      <option value={300}>Every 5 minutes</option>
+                      <option value={3600}>Every 1 hour</option>
+                      <option value={21600}>Every 6 hours</option>
+                      <option value={86400}>Every 24 hours (Default)</option>
+                    </select>
+                    <select
+                      id="ops-auto-mode"
+                      name="autoRefreshMode"
+                      aria-label="Auto-trigger crawl mode"
+                      className="ops-modal__select"
+                      value={autoMode}
+                      onChange={(e) =>
+                        setAutoMode(e.target.value === 'live_sitemap' ? 'live_sitemap' : 'seed_snapshot')
+                      }
+                    >
+                      <option value="seed_snapshot">Seed Snapshot</option>
+                      <option value="live_sitemap">Live Sitemap</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="ops-modal__refresh-btn"
+                      disabled={refreshing}
+                      onClick={() => void handleSaveSchedule()}
+                    >
+                      Apply Auto-Trigger
+                    </button>
+                  </div>
+                  {scheduleSavedMsg ? (
+                    <span className="ops-modal__source-url" role="status">
+                      {scheduleSavedMsg}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {backendOnline && evalSummary ? (
+                <div className="ops-modal__section">
+                  <h3 className="ops-modal__group-title">
+                    Evaluation Benchmark ({evalSummary.sample_size} cases)
+                  </h3>
+                  <div className="ops-modal__kpi-grid">
+                    <div className="ops-modal__kpi">
+                      <span className="ops-modal__kpi-label">Decision Accuracy</span>
+                      <strong>{(evalSummary.decision_accuracy * 100).toFixed(1)}%</strong>
+                    </div>
+                    <div className="ops-modal__kpi">
+                      <span className="ops-modal__kpi-label">Grounded / Hallucination</span>
+                      <strong>
+                        {(evalSummary.grounded_rate * 100).toFixed(1)}% /{' '}
+                        {(evalSummary.hallucination_rate * 100).toFixed(1)}%
+                      </strong>
+                    </div>
+                    <div className="ops-modal__kpi">
+                      <span className="ops-modal__kpi-label">Retrieval Recall@5</span>
+                      <strong>{(evalSummary.recall_at_5 * 100).toFixed(1)}%</strong>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {backendOnline && conflicts.length > 0 ? (
+                <div className="ops-modal__section">
+                  <h3 className="ops-modal__group-title">Active Source Conflicts (Never Blended)</h3>
+                  <div className="ops-modal__conflict-list">
+                    {conflicts.map((c) => (
+                      <div key={c.conflict_id} className="ops-modal__conflict-item">
+                        <strong>{c.metric_name}</strong> ({c.resolution_status})
+                        <div className="ops-modal__source-desc">
+                          {c.values.join('  vs  ')}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {backendOnline && adminConfig && adminConfig.history.length > 1 ? (
+                <div className="ops-modal__section">
+                  <h3 className="ops-modal__group-title">Configuration Control &amp; Rollback</h3>
+                  <div className="ops-modal__status-row">
+                    <span className="ops-modal__source-desc">
+                      Active version: <strong>{adminConfig.active_config_version}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      className="ops-modal__refresh-btn"
+                      disabled={refreshing}
+                      onClick={() => void handleConfigRollback(adminConfig.history[0].version)}
+                    >
+                      Rollback to {adminConfig.history[0].version}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

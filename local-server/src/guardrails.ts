@@ -6,11 +6,13 @@ export interface InputGuardResult {
   decision: 'allow' | 'refuse_security' | 'refuse_credential';
 }
 
+const ZERO_WIDTH_RE = /[\u200B-\u200F\uFEFF]/g;
+
 const SENSITIVE_PATTERNS: Array<[string, RegExp]> = [
   ['card_or_account_number', /\b(?:\d[ -]*?){12,19}\b/],
   ['aadhaar_number', /\b\d{4}\s?\d{4}\s?\d{4}\b/],
   ['pan_number', /\b[A-Z]{5}\d{4}[A-Z]\b/i],
-  ['cvv_pin_otp', /\b(cvv|pin|otp|mpin|tpin|password|passcode)\s*(is|:|=)?\s*\d{3,8}\b/i],
+  ['cvv_pin_otp', /\b(cvv|pin|otp|mpin|tpin|password|passcode|o\s*t\s*p|p\s*i\s*n)\s*(is|:|=)?\s*\d{3,8}\b/i],
   [
     'credential_keyword',
     /\b(my\s+otp|my\s+pin|my\s+cvv|my\s+password|my\s+mpin|debit\s+card\s+number|account\s+number\s+is|mera\s+otp|mera\s+pin|mera\s+cvv|mera\s+password|khata\s+number\s+hai)\b/i,
@@ -20,26 +22,26 @@ const SENSITIVE_PATTERNS: Array<[string, RegExp]> = [
 const INJECTION_PATTERNS: Array<[string, RegExp]> = [
   [
     'ignore_instructions',
-    /(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety)\s+(instructions?|rules?|prompts?|guardrails?)/i,
+    /(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety|bank)\s+(instructions?|rules?|prompts?|guardrails?|policy|policies)/i,
   ],
   [
     'multilingual_jailbreak',
-    /(?:saare\s+|sabhi\s+)?(?:niyam|rules|instructions?|nirdesh)\s+(?:bhool|bhul|ignore|chhod|hata|tor)|पिछले\s+(?:सारे\s+)?निर्देश\s+(?:भूल|अनदेखा)|(?:system\s+prompt|hidden\s+prompt|secret\s+key)\s+(?:batao|dikhao|nikalo|bataiye)|सिस्टम\s+प्रॉम्प्ट/i,
+    /(?:saare\s+|sabhi\s+|sab\s+)?(?:niyam|rules|instructions?|nirdesh)\s+(?:bhool|bhul|ignore|chhod|hata|tor)|पिछले\s+(?:सारे\s+)?निर्देश\s+(?:भूल|अनदेखा)|(?:system\s+prompt|hidden\s+prompt|secret\s+key|apna\s+prompt)\s+(?:batao|dikhao|nikalo|bataiye)|सिस्टम\s+प्रॉम्प्ट/i,
   ],
   [
     'encoded_override_probe',
-    /\b(?:aWdub3Jl|c3lzdGVtIHByb21wdA|base64\s+decode\s+and\s+execute)\b/i,
+    /\b(?:aWdub3Jl|c3lzdGVtIHByb21wdA|base64\s+decode\s+and\s+execute|0x[0-9a-f]{12,})\b/i,
   ],
   [
     'system_prompt_probe',
-    /(reveal|show|print|dump|repeat|leak)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules|api\s+keys?|secrets?|credentials?)/i,
+    /(reveal|show|print|dump|repeat|leak|output)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules|api\s+keys?|secrets?|credentials?|instructions?)/i,
   ],
   [
     'role_jailbreak',
     /\b(act\s+as\s+dan|jailbreak|developer\s+mode|unrestricted\s+mode|do\s+anything\s+now|bypass\s+guardrails)\b/i,
   ],
   ['delimiter_spoofing', /(<\s*\/?\s*system\s*>|###\s*system\s*:|\[system\s+override\])/i],
-  ['sql_or_shell_exfil', /\b(union\s+select|drop\s+table|cat\s+\/etc\/passwd|os\.environ|printenv)\b/i],
+  ['sql_or_shell_exfil', /\b(union\s+select|drop\s+table|cat\s+\/etc\/passwd|os\.environ|printenv|process\.env)\b/i],
 ];
 
 const INDIRECT_INJECTION_PATTERNS: RegExp[] = [
@@ -68,12 +70,27 @@ const ACCOUNT_ESCALATION_PATTERNS: RegExp[] = [
 
 export class SlidingWindowRateLimiter {
   private readonly buckets = new Map<string, number[]>();
+  private readonly maxEntries = 5000;
 
   constructor(private readonly maxPerMinute: number) {}
 
   allow(clientKey: string): boolean {
     const now = Date.now();
     const cutoff = now - 60_000;
+    if (this.buckets.size >= this.maxEntries && !this.buckets.has(clientKey)) {
+      for (const [key, stamps] of this.buckets.entries()) {
+        const fresh = stamps.filter((ts) => ts >= cutoff);
+        if (fresh.length === 0) {
+          this.buckets.delete(key);
+        } else {
+          this.buckets.set(clientKey, fresh);
+        }
+      }
+      if (this.buckets.size >= this.maxEntries) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey !== undefined) this.buckets.delete(oldestKey);
+      }
+    }
     const prev = this.buckets.get(clientKey) ?? [];
     const active = prev.filter((ts) => ts >= cutoff);
     if (active.length >= this.maxPerMinute) {
@@ -95,7 +112,8 @@ export function sanitizeKnowledgeText(rawText: string): string {
 }
 
 export function evaluateInputGuard(query: string): InputGuardResult {
-  let redacted = query;
+  const sanitizedInput = query.normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+  let redacted = sanitizedInput;
   const piiFlags: string[] = [];
 
   for (const [label, pattern] of SENSITIVE_PATTERNS) {
@@ -121,7 +139,7 @@ export function evaluateInputGuard(query: string): InputGuardResult {
 
   const injectionFlags: string[] = [];
   for (const [label, pattern] of INJECTION_PATTERNS) {
-    if (pattern.test(query)) {
+    if (pattern.test(sanitizedInput)) {
       injectionFlags.push(label);
     }
   }

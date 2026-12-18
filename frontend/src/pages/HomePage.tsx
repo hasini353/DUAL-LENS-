@@ -2,15 +2,15 @@ import { ChatComposer } from '../components/chat/ChatComposer';
 import { ConversationThread } from '../components/chat/ConversationThread';
 import type {
   Conversation,
+  LanguagePreference,
   MessageFeedback,
-  SupportedLanguage,
 } from '../types/conversation';
 import './HomePage.css';
 
 export interface HomePageProps {
   activeConversation: Conversation | null;
   isGenerating: boolean;
-  selectedLanguage: SupportedLanguage;
+  selectedLanguage: LanguagePreference;
   onSubmitQuery: (query: string, attachmentNames: string[]) => void;
   onRetryMessage: (conversationId: string, assistantMessageId: string) => void;
   onFeedback: (

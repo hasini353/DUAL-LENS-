@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  CalendarClock,
   Check,
   ChevronDown,
   Languages,
@@ -8,7 +9,7 @@ import {
   User,
 } from 'lucide-react';
 import compassEmblem from '../../assets/compass-emblem.svg';
-import type { SupportedLanguage } from '../../types/conversation';
+import type { LanguagePreference } from '../../types/conversation';
 import {
   AuthModal,
   type AuthMode,
@@ -38,33 +39,39 @@ function getInitials(name: string): string {
 }
 
 interface LanguageOption {
-  code: SupportedLanguage;
+  code: LanguagePreference;
   label: string;
   glyph: string;
 }
 
 const LANGUAGE_OPTIONS: readonly LanguageOption[] = [
+  { code: 'AUTO', label: 'Auto (EN / हिं / Hinglish)', glyph: 'AI' },
   { code: 'EN', label: 'English', glyph: 'Aa' },
   { code: 'HI', label: 'हिन्दी', glyph: 'अ' },
   { code: 'Hinglish', label: 'Hinglish', glyph: 'A·अ' },
 ];
 
 export interface NavbarProps {
-  selectedLanguage: SupportedLanguage;
+  selectedLanguage: LanguagePreference;
+  requestedDate: string | null;
   currentUser: AuthUserProfile | null;
   onUserChange: (user: AuthUserProfile | null) => void;
-  onSelectLanguage: (lang: SupportedLanguage) => void;
+  onSelectLanguage: (lang: LanguagePreference) => void;
+  onSelectRequestedDate: (date: string | null) => void;
   onOpenMobileSidebar: () => void;
 }
 
 export function Navbar({
   selectedLanguage,
+  requestedDate,
   currentUser,
   onUserChange,
   onSelectLanguage,
+  onSelectRequestedDate,
   onOpenMobileSidebar,
 }: NavbarProps) {
   const [langOpen, setLangOpen] = useState<boolean>(false);
+  const [dateOpen, setDateOpen] = useState<boolean>(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
@@ -83,7 +90,7 @@ export function Navbar({
   }, [currentUser]);
 
   useEffect(() => {
-    if (!langOpen && !profileMenuOpen) {
+    if (!langOpen && !dateOpen && !profileMenuOpen) {
       return;
     }
 
@@ -93,6 +100,7 @@ export function Navbar({
         !utilitiesRef.current.contains(event.target as Node)
       ) {
         setLangOpen(false);
+        setDateOpen(false);
         setProfileMenuOpen(false);
       }
     };
@@ -100,6 +108,7 @@ export function Navbar({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setLangOpen(false);
+        setDateOpen(false);
         setProfileMenuOpen(false);
       }
     };
@@ -110,10 +119,11 @@ export function Navbar({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [langOpen, profileMenuOpen]);
+  }, [langOpen, dateOpen, profileMenuOpen]);
 
   const openAuthModal = (mode: AuthMode) => {
     setLangOpen(false);
+    setDateOpen(false);
     setProfileMenuOpen(false);
     setAuthMode(mode);
     setAuthModalOpen(true);
@@ -152,13 +162,98 @@ export function Navbar({
           <button
             type="button"
             className={`lang-switcher__trigger${
+              dateOpen || requestedDate ? ' lang-switcher__trigger--open' : ''
+            }`}
+            aria-haspopup="dialog"
+            aria-expanded={dateOpen}
+            aria-label="Schedule version date lookup"
+            title="Point-in-time schedule date (CURRENT vs SUPERSEDED)"
+            onClick={() => {
+              setLangOpen(false);
+              setProfileMenuOpen(false);
+              setDateOpen((prev) => !prev);
+            }}
+          >
+            <CalendarClock
+              size={15}
+              strokeWidth={2}
+              className="lang-switcher__icon"
+              aria-hidden="true"
+            />
+            <span className="lang-switcher__code">
+              {requestedDate ? requestedDate : 'Latest'}
+            </span>
+          </button>
+
+          <div
+            className={`navbar__popover navbar__date-menu${
+              dateOpen ? ' navbar__popover--open' : ''
+            }`}
+            role="dialog"
+            aria-label="Effective schedule date"
+          >
+            <div className="navbar__date-heading">Point-in-Time Schedule Lookup</div>
+            <button
+              type="button"
+              className={`lang-switcher__option${
+                !requestedDate ? ' lang-switcher__option--active' : ''
+              }`}
+              onClick={() => {
+                onSelectRequestedDate(null);
+                setDateOpen(false);
+              }}
+            >
+              <span className="lang-switcher__label">Current Schedule (v2)</span>
+              {!requestedDate ? (
+                <Check size={14} strokeWidth={2.4} className="lang-switcher__check" />
+              ) : null}
+            </button>
+            <button
+              type="button"
+              className={`lang-switcher__option${
+                requestedDate === '2025-06-01' ? ' lang-switcher__option--active' : ''
+              }`}
+              onClick={() => {
+                onSelectRequestedDate('2025-06-01');
+                setDateOpen(false);
+              }}
+            >
+              <span className="lang-switcher__label">Historical: 2025-06-01 (v1)</span>
+              {requestedDate === '2025-06-01' ? (
+                <Check size={14} strokeWidth={2.4} className="lang-switcher__check" />
+              ) : null}
+            </button>
+            <label className="navbar__date-input-wrap" htmlFor="schedule-date-input">
+              <span>Custom date</span>
+              <input
+                id="schedule-date-input"
+                name="scheduleDate"
+                type="date"
+                className="navbar__date-input"
+                value={requestedDate ?? ''}
+                onChange={(e) => {
+                  onSelectRequestedDate(e.target.value || null);
+                }}
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="navbar__popover-wrap">
+          <button
+            type="button"
+            className={`lang-switcher__trigger${
               langOpen ? ' lang-switcher__trigger--open' : ''
             }`}
             aria-haspopup="listbox"
             aria-expanded={langOpen}
             aria-label={`Select language (current: ${selectedLanguage})`}
             title="Switch language"
-            onClick={() => setLangOpen((prev) => !prev)}
+            onClick={() => {
+              setDateOpen(false);
+              setProfileMenuOpen(false);
+              setLangOpen((prev) => !prev);
+            }}
           >
             <Languages
               size={16}

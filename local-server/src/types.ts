@@ -43,6 +43,10 @@ export interface VerificationSummary {
   has_conflict_warning: boolean;
   conflict_details: string | null;
   guardrail_flags: string[];
+  engine_mode?: 'dual_engine' | 'structured_facts' | 'hybrid_rag' | 'guardrail';
+  facts_matched?: number;
+  citation_domains_verified?: boolean;
+  unsupported_claims?: string[];
 }
 
 export interface ChatRequest {
@@ -153,6 +157,9 @@ export interface CrawlStatusResponse {
   stale_documents: number;
   unresolved_conflicts: number;
   failures: CrawlFailure[];
+  auto_refresh_enabled?: boolean;
+  auto_refresh_interval_seconds?: number;
+  auto_refresh_mode?: 'seed_snapshot' | 'live_sitemap';
 }
 
 export interface TrustedSourceLink {

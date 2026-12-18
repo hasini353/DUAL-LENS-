@@ -8,8 +8,8 @@ import type { ChatResponseService } from '../services/chatResponseService';
 import { INITIAL_SAMPLE_CONVERSATIONS } from '../services/mockResponses.fixtures';
 import type {
   Conversation,
+  LanguagePreference,
   MessageFeedback,
-  SupportedLanguage,
 } from '../types/conversation';
 
 function createId(prefix: string): string {
@@ -71,7 +71,7 @@ function loadInitialSamplesHidden(userScopeKey: string): boolean {
 }
 
 export function useConversations(
-  preferredLanguage: SupportedLanguage | 'AUTO' = 'AUTO',
+  preferredLanguage: LanguagePreference = 'AUTO',
   requestedDate: string | null = null,
   userScopeKey = 'guest',
   responseService: ChatResponseService & {

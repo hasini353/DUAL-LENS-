@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { Conversation, SupportedLanguage } from '../../types/conversation';
+import type { Conversation, LanguagePreference } from '../../types/conversation';
 import type { AuthUserProfile } from './AuthModal';
 import { Navbar } from './Navbar';
 import { Sidebar } from './Sidebar';
@@ -8,10 +8,12 @@ export interface AppShellProps {
   conversations: Conversation[];
   activeConversationId: string | null;
   samplesHidden: boolean;
-  selectedLanguage: SupportedLanguage;
+  selectedLanguage: LanguagePreference;
+  requestedDate: string | null;
   currentUser: AuthUserProfile | null;
   onUserChange: (user: AuthUserProfile | null) => void;
-  onSelectLanguage: (lang: SupportedLanguage) => void;
+  onSelectLanguage: (lang: LanguagePreference) => void;
+  onSelectRequestedDate: (date: string | null) => void;
   onSelectConversation: (conversationId: string) => void;
   onNewChat: () => void;
   onClearSamples: () => void;
@@ -28,9 +30,11 @@ export function AppShell({
   activeConversationId,
   samplesHidden,
   selectedLanguage,
+  requestedDate,
   currentUser,
   onUserChange,
   onSelectLanguage,
+  onSelectRequestedDate,
   onSelectConversation,
   onNewChat,
   onClearSamples,
@@ -69,9 +73,11 @@ export function AppShell({
           <div className="app-shell__top">
             <Navbar
               selectedLanguage={selectedLanguage}
+              requestedDate={requestedDate}
               currentUser={currentUser}
               onUserChange={onUserChange}
               onSelectLanguage={onSelectLanguage}
+              onSelectRequestedDate={onSelectRequestedDate}
               onOpenMobileSidebar={() => setMobileOpen(true)}
             />
           </div>

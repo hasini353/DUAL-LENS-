@@ -11,7 +11,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -20,11 +20,13 @@ from pypdf import PdfReader
 from app.data.seed_knowledge import build_seed_documents
 from app.guardrails.knowledge_guard import is_approved_url, sanitize_document_text
 from app.ingestion.versioned_store import VersionedDocumentStore
+from app.knowledge.facts_engine import FactsEngine
 from app.models.schemas import (
     CanonicalDocument,
     ConflictRecord,
     CrawlFailure,
     CrawlStatusResponse,
+    StructuredFact,
 )
 
 logger = logging.getLogger("au_compass.crawler")
@@ -68,8 +70,15 @@ def is_excluded_url(url: str) -> bool:
     return False
 
 
+MAX_XML_BYTES = 5 * 1024 * 1024
+
+
 def parse_sitemap_xml(xml_text: str) -> tuple[list[str], list[str]]:
     """Parse standard <urlset> or <sitemapindex> XML returning (page_urls, child_sitemaps)."""
+    if len(xml_text.encode("utf-8", errors="ignore")) > MAX_XML_BYTES:
+        raise ValueError("Sitemap XML payload exceeds maximum allowed size (5 MB).")
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", xml_text, re.IGNORECASE):
+        raise ValueError("Sitemap XML cannot contain DOCTYPE or ENTITY declarations.")
     page_urls: list[str] = []
     child_sitemaps: list[str] = []
     root = ET.fromstring(xml_text)
@@ -146,11 +155,16 @@ class SitemapIngestionService:
         allowed_domains: list[str],
         default_sitemap_url: str,
         crawl_interval_hours: int = 24,
+        facts_engine: FactsEngine | None = None,
     ) -> None:
         self._store = store
         self._allowed_domains = allowed_domains
         self._default_sitemap_url = default_sitemap_url
         self._crawl_interval_hours = crawl_interval_hours
+        self._facts_engine = facts_engine
+        self.auto_refresh_enabled = True
+        self.auto_refresh_interval_seconds = max(60, crawl_interval_hours * 3600)
+        self.auto_refresh_mode = "seed_snapshot"
         now = datetime.now(timezone.utc)
         self._last_status = CrawlStatusResponse(
             job_id="seed-init",
@@ -159,7 +173,9 @@ class SitemapIngestionService:
             started_at=now.isoformat(),
             finished_at=now.isoformat(),
             last_successful_update=now.isoformat(),
-            next_scheduled_refresh=(now + timedelta(hours=crawl_interval_hours)).isoformat(),
+            next_scheduled_refresh=(
+                now + timedelta(seconds=self.auto_refresh_interval_seconds)
+            ).isoformat(),
             urls_discovered=len(store.list_documents(include_superseded=False)),
             urls_indexed=len(store.list_documents(include_superseded=False)),
             urls_skipped_excluded=0,
@@ -168,6 +184,9 @@ class SitemapIngestionService:
             stale_documents=store.count_stale_documents(crawl_interval_hours),
             unresolved_conflicts=len(store.list_conflicts()),
             failures=[],
+            auto_refresh_enabled=self.auto_refresh_enabled,
+            auto_refresh_interval_seconds=self.auto_refresh_interval_seconds,
+            auto_refresh_mode=self.auto_refresh_mode,  # type: ignore[arg-type]
         )
 
     def get_status(self) -> CrawlStatusResponse:
@@ -175,7 +194,48 @@ class SitemapIngestionService:
             self._crawl_interval_hours
         )
         self._last_status.unresolved_conflicts = len(self._store.list_conflicts())
+        self._last_status.auto_refresh_enabled = self.auto_refresh_enabled
+        self._last_status.auto_refresh_interval_seconds = self.auto_refresh_interval_seconds
+        self._last_status.auto_refresh_mode = self.auto_refresh_mode  # type: ignore[assignment]
         return self._last_status
+
+    def set_auto_refresh_schedule(
+        self,
+        *,
+        enabled: bool,
+        interval_seconds: int,
+        mode: str = "seed_snapshot",
+    ) -> CrawlStatusResponse:
+        clamped = min(604800, max(10, int(interval_seconds)))
+        self.auto_refresh_enabled = enabled
+        self.auto_refresh_interval_seconds = clamped
+        self.auto_refresh_mode = "live_sitemap" if mode == "live_sitemap" else "seed_snapshot"
+        self._last_status.next_scheduled_refresh = (
+            datetime.now(timezone.utc) + timedelta(seconds=clamped)
+        ).isoformat()
+        return self.get_status()
+
+    async def _fetch_approved(
+        self,
+        client: httpx.AsyncClient,
+        start_url: str,
+        max_hops: int = 3,
+    ) -> httpx.Response:
+        current = start_url
+        for _ in range(max_hops + 1):
+            if not is_approved_url(current, self._allowed_domains):
+                raise ValueError(f"Unapproved URL blocked before fetch: {current}")
+            resp = await client.get(current)
+            if 300 <= resp.status_code < 400 and resp.headers.get("location"):
+                next_url = urljoin(current, resp.headers["location"])
+                if not is_approved_url(next_url, self._allowed_domains):
+                    raise ValueError(f"Redirect target blocked by domain allowlist: {next_url}")
+                current = next_url
+                continue
+            if len(resp.content) > MAX_XML_BYTES:
+                raise ValueError(f"Response exceeds 5 MB limit: {current}")
+            return resp
+        raise ValueError(f"Exceeded max redirect hops ({max_hops}): {start_url}")
 
     async def run_refresh(
         self,
@@ -184,6 +244,7 @@ class SitemapIngestionService:
         trigger: str = "admin_manual",
         sitemap_url: str | None = None,
         snapshot_dir: str | None = None,
+        snapshot_root_dir: str | None = None,
         max_urls: int = 5000,
     ) -> CrawlStatusResponse:
         started = datetime.now(timezone.utc)
@@ -193,7 +254,8 @@ class SitemapIngestionService:
             docs = build_seed_documents()
             indexed = 0
             for doc in docs:
-                self._store.upsert_document(doc)
+                stored_doc, _ = self._store.upsert_document(doc)
+                self._extract_facts_and_conflicts(stored_doc)
                 indexed += 1
             finished = datetime.now(timezone.utc)
             self._last_status = CrawlStatusResponse(
@@ -204,7 +266,7 @@ class SitemapIngestionService:
                 finished_at=finished.isoformat(),
                 last_successful_update=finished.isoformat(),
                 next_scheduled_refresh=(
-                    finished + timedelta(hours=self._crawl_interval_hours)
+                    finished + timedelta(seconds=self.auto_refresh_interval_seconds)
                 ).isoformat(),
                 urls_discovered=len(docs),
                 urls_indexed=indexed,
@@ -223,6 +285,7 @@ class SitemapIngestionService:
                 started=started,
                 trigger=trigger,
                 snapshot_dir=snapshot_dir,
+                snapshot_root_dir=snapshot_root_dir,
                 max_urls=max_urls,
             )
 
@@ -240,9 +303,9 @@ class SitemapIngestionService:
         seen_normalized: set[str] = set()
         seen_hashes: set[str] = set()
 
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
             try:
-                sitemap_resp = await client.get(target_sitemap)
+                sitemap_resp = await self._fetch_approved(client, target_sitemap)
                 sitemap_resp.raise_for_status()
                 urls, child_sitemaps = parse_sitemap_xml(sitemap_resp.text)
                 discovered_urls.extend(urls)
@@ -250,7 +313,7 @@ class SitemapIngestionService:
                     if len(discovered_urls) >= max_urls:
                         break
                     if is_approved_url(child, self._allowed_domains):
-                        child_resp = await client.get(child)
+                        child_resp = await self._fetch_approved(client, child)
                         if child_resp.status_code == 200:
                             c_urls, _ = parse_sitemap_xml(child_resp.text)
                             discovered_urls.extend(c_urls)
@@ -279,7 +342,7 @@ class SitemapIngestionService:
 
             async def _fetch_and_parse(raw_url: str):
                 async with semaphore:
-                    resp = await client.get(raw_url)
+                    resp = await self._fetch_approved(client, raw_url)
                     resp.raise_for_status()
                     return raw_url, resp
 
@@ -348,7 +411,8 @@ class SitemapIngestionService:
                     tables=tables,
                     product_tags=[],
                 )
-                self._store.upsert_document(doc)
+                stored_doc, _ = self._store.upsert_document(doc)
+                self._extract_facts_and_conflicts(stored_doc)
                 indexed += 1
 
         finished = datetime.now(timezone.utc)
@@ -365,7 +429,7 @@ class SitemapIngestionService:
                 else self._last_status.last_successful_update
             ),
             next_scheduled_refresh=(
-                finished + timedelta(hours=self._crawl_interval_hours)
+                finished + timedelta(seconds=self.auto_refresh_interval_seconds)
             ).isoformat(),
             urls_discovered=len(discovered_urls),
             urls_indexed=indexed,
@@ -385,12 +449,21 @@ class SitemapIngestionService:
         started: datetime,
         trigger: str,
         snapshot_dir: str | None,
+        snapshot_root_dir: str | None = None,
         max_urls: int,
     ) -> CrawlStatusResponse:
         """Ingest exported HTML/PDF AU Bank page snapshots from a local directory."""
         if not snapshot_dir:
             raise ValueError("snapshot_dir is required for mode='local_snapshot_dir'.")
-        root = Path(snapshot_dir)
+        if ".." in Path(snapshot_dir).parts:
+            raise ValueError("snapshot_dir cannot contain parent directory traversal segments.")
+        root = Path(snapshot_dir).resolve()
+        if snapshot_root_dir:
+            allowed_root = Path(snapshot_root_dir).resolve()
+            try:
+                root.relative_to(allowed_root)
+            except ValueError as exc:
+                raise ValueError("snapshot_dir must reside within configured snapshot_root_dir.") from exc
         if not root.exists() or not root.is_dir():
             raise ValueError(f"Snapshot directory does not exist: {snapshot_dir}")
 
@@ -449,7 +522,8 @@ class SitemapIngestionService:
                     tables=tables,
                     product_tags=[],
                 )
-                self._store.upsert_document(doc)
+                stored_doc, _ = self._store.upsert_document(doc)
+                self._extract_facts_and_conflicts(stored_doc)
                 indexed += 1
             except Exception as exc:
                 failures.append(
@@ -473,7 +547,7 @@ class SitemapIngestionService:
                 else self._last_status.last_successful_update
             ),
             next_scheduled_refresh=(
-                finished + timedelta(hours=self._crawl_interval_hours)
+                finished + timedelta(seconds=self.auto_refresh_interval_seconds)
             ).isoformat(),
             urls_discovered=len(files),
             urls_indexed=indexed,
@@ -485,6 +559,72 @@ class SitemapIngestionService:
             failures=failures,
         )
         return self._last_status
+
+    def _extract_facts_and_conflicts(self, doc: CanonicalDocument) -> None:
+        """Extract structured facts from crawled HTML tables and flag cross-URL conflicts."""
+        if not self._facts_engine or not doc.tables:
+            return
+        slug = re.sub(r"[^a-z0-9]+", "-", doc.title.lower()).strip("-")[:40] or "au-product"
+        existing_facts = self._facts_engine.list_facts()
+        extracted: list[StructuredFact] = []
+        for tbl in doc.tables:
+            rows = tbl.get("rows")
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, list) or len(row) < 2:
+                    continue
+                metric_name = str(row[0]).strip()
+                metric_value = str(row[1]).strip()
+                if not metric_name or not metric_value:
+                    continue
+                fact_id = f"ext-{hashlib.md5(f'{doc.canonical_url}::{metric_name}'.encode()).hexdigest()[:10]}"
+                fact_type = (
+                    "fee"
+                    if "fee" in metric_name.lower() or "charge" in metric_name.lower()
+                    else "eligibility"
+                )
+                candidate = StructuredFact(
+                    fact_id=fact_id,
+                    product_slug=slug,
+                    product_name=doc.title,
+                    category=doc.category,
+                    fact_type=fact_type,  # type: ignore[arg-type]
+                    metric_name=metric_name,
+                    metric_value=metric_value,
+                    unit="INR" if "₹" in metric_value else "policy",
+                    conditions=str(row[2]) if len(row) > 2 else f"Extracted from {doc.title}",
+                    effective_date=doc.effective_date,
+                    source_url=doc.canonical_url,
+                    doc_version=doc.version,
+                    status="CURRENT",
+                )
+                extracted.append(candidate)
+
+                for other in existing_facts:
+                    if (
+                        other.status == "CURRENT"
+                        and other.source_url != doc.canonical_url
+                        and other.metric_name.lower() == metric_name.lower()
+                        and other.metric_value.lower() != metric_value.lower()
+                    ):
+                        conflict_key = "|".join(
+                            sorted([metric_name.lower(), doc.canonical_url, other.source_url])
+                        )
+                        conflict_id = f"conflict-{hashlib.md5(conflict_key.encode()).hexdigest()[:10]}"
+                        self._store.add_conflict(
+                            ConflictRecord(
+                                conflict_id=conflict_id,
+                                product_slug=slug,
+                                metric_name=metric_name,
+                                values=[other.metric_value, metric_value],
+                                source_urls=[other.source_url, doc.canonical_url],
+                                detected_at=datetime.now(timezone.utc).isoformat(),
+                                resolution_status="UNRESOLVED",
+                            )
+                        )
+        if extracted:
+            self._facts_engine.seed_facts(extracted)
 
     @staticmethod
     def build_crawl_batches(urls: list[str], batch_size: int = 50) -> list[list[str]]:

@@ -79,6 +79,10 @@ class VerificationSummary(BaseModel):
     has_conflict_warning: bool = False
     conflict_details: str | None = None
     guardrail_flags: list[str] = Field(default_factory=list)
+    engine_mode: Literal["dual_engine", "structured_facts", "hybrid_rag", "guardrail"] = "hybrid_rag"
+    facts_matched: int = 0
+    citation_domains_verified: bool = True
+    unsupported_claims: list[str] = Field(default_factory=list)
 
 
 class ChatRequest(BaseModel):
@@ -187,6 +191,15 @@ class CrawlStatusResponse(BaseModel):
     stale_documents: int
     unresolved_conflicts: int
     failures: list[CrawlFailure] = Field(default_factory=list)
+    auto_refresh_enabled: bool = True
+    auto_refresh_interval_seconds: int = 86400
+    auto_refresh_mode: Literal["seed_snapshot", "live_sitemap"] = "seed_snapshot"
+
+
+class CrawlScheduleRequest(BaseModel):
+    enabled: bool = True
+    interval_seconds: int = Field(default=86400, ge=10, le=604800)
+    mode: Literal["seed_snapshot", "live_sitemap"] = "seed_snapshot"
 
 
 class CrawlRefreshRequest(BaseModel):

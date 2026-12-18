@@ -18,6 +18,8 @@ STOP_WORDS = frozenset({
     "compare", "difference", "versus", "vs", "between",
     "have", "query", "question", "questions", "help", "ask", "info", "information",
     "details", "need", "want", "know", "looking", "something",
+    "mean", "means", "meaning", "simple", "plain", "language", "words", "banking",
+    "और", "के", "की", "का", "को", "में", "से", "पर", "क्या", "हैं", "है", "कौन", "लिए", "नियम",
 })
 
 # Hinglish / typo / banking synonym normalization for cross-lingual retrieval
@@ -57,8 +59,12 @@ QUERY_EXPANSIONS: dict[str, list[str]] = {
     "atm": ["debit", "card", "pin"],
     "खाता": ["account", "savings"],
     "खोलना": ["open", "opening", "kyc"],
+    "बचत": ["savings", "account"],
     "दस्तावेज": ["documents", "kyc", "aadhaar", "pan"],
     "शुल्क": ["charges", "fee", "schedule"],
+    "सेवा": ["service", "charges", "fee"],
+    "न्यूनतम": ["minimum", "amb", "balance"],
+    "बैलेंस": ["balance", "amb", "aqb"],
     "ब्याज": ["interest", "fd"],
     "मदद": ["support", "escalation"],
 }
@@ -232,14 +238,12 @@ class HybridRetriever:
         if not self._docs:
             return []
 
+        cleaned_raw = re.sub(r"['’]s\b", "", query.lower().replace("zenith+", "zenithplus"))
         base_raw_terms = list(
             dict.fromkeys(
                 w
-                for w in re.findall(
-                    r"[a-z0-9\u0900-\u097f]+",
-                    query.lower().replace("zenith+", "zenithplus"),
-                )
-                if w not in STOP_WORDS
+                for w in re.findall(r"[a-z0-9\u0900-\u097f]+", cleaned_raw)
+                if w not in STOP_WORDS and len(w) >= 2
             )
         )
         fuzzy_map: dict[str, str] = {}
@@ -268,6 +272,19 @@ class HybridRetriever:
         max_vec = max(vec) if max(vec) > 0 else 1.0
 
         raw_query_terms = list(dict.fromkeys(fuzzy_map.get(w, w) for w in base_raw_terms))
+        unseen_domain_terms = [
+            t
+            for t in raw_query_terms
+            if re.fullmatch(r"[a-z]{4,}", t)
+            and t not in self._idf
+            and t not in QUERY_EXPANSIONS
+        ]
+        if (
+            len(unseen_domain_terms) >= 2
+            and raw_query_terms
+            and (len(unseen_domain_terms) / len(raw_query_terms)) >= 0.30
+        ):
+            return []
 
         hits: list[RetrievalHit] = []
         for idx, doc in enumerate(self._docs):

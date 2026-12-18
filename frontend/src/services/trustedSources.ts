@@ -125,6 +125,78 @@ export const TRUSTED_AU_BANK_SOURCES: readonly TrustedSourceEntry[] = [
       'Official customer privacy standards, data protection, and consent disclosures.',
     effectiveDate: '2026-01-05',
   },
+  {
+    id: 'au-recurring-deposit',
+    group: 'Product pages',
+    title: 'AU Bank — Recurring Deposits (RD)',
+    url: 'https://www.au.bank.in/personal-banking/term-deposits/recurring-deposits',
+    description:
+      'Systematic monthly savings via Recurring Deposits with flexible tenures.',
+    effectiveDate: '2026-01-20',
+  },
+  {
+    id: 'au-bank-locker',
+    group: 'Product pages',
+    title: 'AU Bank — Safe Deposit Lockers',
+    url: 'https://www.au.bank.in/personal-banking/bank-locker',
+    description:
+      'Branch safe deposit locker sizes, allotment, and security guidelines.',
+    effectiveDate: '2026-01-18',
+  },
+  {
+    id: 'au-nri-upi',
+    group: 'Product pages',
+    title: 'AU Bank — NRI Banking & UPI for NRIs',
+    url: 'https://www.au.bank.in/personal-banking/digital-banking/upi-for-nris',
+    description:
+      'NRE/NRO account services and UPI payments using international mobile numbers.',
+    effectiveDate: '2026-01-18',
+  },
+  {
+    id: 'au-fastag',
+    group: 'Product pages',
+    title: 'AU Bank — NETC FASTag',
+    url: 'https://www.au.bank.in/personal-banking/digital-banking/payments/fastag',
+    description:
+      'RFID highway toll payments, FASTag issuance, and online recharge.',
+    effectiveDate: '2026-01-18',
+  },
+  {
+    id: 'au-msme-loans',
+    group: 'Product pages',
+    title: 'AU Bank — MSME & Business Loan Documents',
+    url: 'https://www.au.bank.in/blogs/msme-business-loan-documents-and-eligibility',
+    description:
+      'KYC, GST/Udyam registration, ITR financials, and MSME loan eligibility.',
+    effectiveDate: '2026-01-18',
+  },
+  {
+    id: 'au-gold-loan-lap',
+    group: 'Product pages',
+    title: 'AU Bank — Gold Loan vs Loan Against Property',
+    url: 'https://www.au.bank.in/blogs/gold-loan-vs-loan-against-property-what-is-the-difference',
+    description:
+      'Comparison of Gold Loan (jewellery pledge) vs Loan Against Property.',
+    effectiveDate: '2026-01-18',
+  },
+  {
+    id: 'au-0101-faqs',
+    group: 'FAQs & support',
+    title: 'AU Bank — AU 0101 Mobile Banking App FAQs',
+    url: 'https://www.au.bank.in/personal-banking/digital-banking/au-0101-mobile-banking-app/faqs',
+    description:
+      'AU 0101 App, NetBanking, UPI, card controls, and digital banking FAQs.',
+    effectiveDate: '2026-01-15',
+  },
+  {
+    id: 'au-terms-conditions',
+    group: 'Policies & disclosures',
+    title: 'AU Bank — Terms & Conditions Hub',
+    url: 'https://www.au.bank.in/terms-and-conditions',
+    description:
+      'Official legal terms covering accounts, cards, NEFT/RTGS/IMPS, and UPI.',
+    effectiveDate: '2026-01-05',
+  },
 ];
 
 const FIXTURE_TO_SOURCE_IDS: Record<string, string[]> = {

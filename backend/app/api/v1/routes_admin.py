@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
+from functools import lru_cache
+
 from fastapi import APIRouter, Depends, Header, HTTPException
 
 from app.core.container import AppContainer, get_container
@@ -10,6 +13,7 @@ from app.models.schemas import (
     ConfigRollbackRequest,
     ConflictRecord,
     CrawlRefreshRequest,
+    CrawlScheduleRequest,
     CrawlStatusResponse,
     StructuredFact,
 )
@@ -17,20 +21,67 @@ from app.models.schemas import (
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
+@lru_cache(maxsize=4)
+def _resolve_ssm_admin_token(param_name: str, region: str) -> str | None:
+    if not param_name:
+        return None
+    try:
+        import boto3  # type: ignore[import-untyped]
+
+        ssm = boto3.client("ssm", region_name=region)
+        resp = ssm.get_parameter(Name=param_name, WithDecryption=True)
+        return str(resp["Parameter"]["Value"])
+    except Exception:
+        return None
+
+
 def require_admin(
     x_admin_token: str | None = Header(default=None),
     container: AppContainer = Depends(get_container),
 ) -> None:
-    expected = container.settings.admin_api_token
-    if expected and x_admin_token != expected:
+    expected = (
+        _resolve_ssm_admin_token(
+            container.settings.admin_token_param_name,
+            container.settings.aws_region,
+        )
+        or container.settings.admin_api_token
+    )
+    if container.settings.app_env != "local" and (not expected or expected == "local-admin-dev-token"):
+        raise HTTPException(
+            status_code=503,
+            detail="Admin API token is not securely configured for non-local environment.",
+        )
+    if expected and not hmac.compare_digest(x_admin_token or "", expected):
         raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Token header.")
+
+
+def require_admin_non_local(
+    x_admin_token: str | None = Header(default=None),
+    container: AppContainer = Depends(get_container),
+) -> None:
+    if container.settings.app_env != "local":
+        require_admin(x_admin_token=x_admin_token, container=container)
 
 
 @router.get("/crawl/status", response_model=CrawlStatusResponse)
 async def get_crawl_status(
+    _: None = Depends(require_admin_non_local),
     container: AppContainer = Depends(get_container),
 ) -> CrawlStatusResponse:
     return container.ingestion.get_status()
+
+
+@router.post("/crawl/schedule", response_model=CrawlStatusResponse)
+async def update_crawl_schedule(
+    payload: CrawlScheduleRequest,
+    _: None = Depends(require_admin),
+    container: AppContainer = Depends(get_container),
+) -> CrawlStatusResponse:
+    return container.ingestion.set_auto_refresh_schedule(
+        enabled=payload.enabled,
+        interval_seconds=payload.interval_seconds,
+        mode=payload.mode,
+    )
 
 
 @router.post("/crawl/refresh", response_model=CrawlStatusResponse)
@@ -40,11 +91,17 @@ async def trigger_crawl_refresh(
     container: AppContainer = Depends(get_container),
 ) -> CrawlStatusResponse:
     try:
+        snapshot_root = (
+            container.settings.snapshot_root_dir
+            if container.settings.app_env != "local"
+            else None
+        )
         status = await container.ingestion.run_refresh(
             mode=payload.mode,
             trigger="admin_manual",
             sitemap_url=payload.sitemap_url,
             snapshot_dir=payload.snapshot_dir,
+            snapshot_root_dir=snapshot_root,
             max_urls=payload.max_urls,
         )
     except ValueError as exc:
@@ -56,6 +113,7 @@ async def trigger_crawl_refresh(
 @router.get("/documents", response_model=list[CanonicalDocument])
 async def list_documents(
     include_superseded: bool = False,
+    _: None = Depends(require_admin_non_local),
     container: AppContainer = Depends(get_container),
 ) -> list[CanonicalDocument]:
     return container.doc_store.list_documents(include_superseded=include_superseded)
@@ -64,6 +122,7 @@ async def list_documents(
 @router.get("/facts", response_model=list[StructuredFact])
 async def list_facts(
     requested_date: str | None = None,
+    _: None = Depends(require_admin_non_local),
     container: AppContainer = Depends(get_container),
 ) -> list[StructuredFact]:
     return container.facts_engine.list_facts(requested_date=requested_date)
@@ -71,6 +130,7 @@ async def list_facts(
 
 @router.get("/conflicts", response_model=list[ConflictRecord])
 async def list_conflicts(
+    _: None = Depends(require_admin_non_local),
     container: AppContainer = Depends(get_container),
 ) -> list[ConflictRecord]:
     return container.doc_store.list_conflicts()
@@ -78,6 +138,7 @@ async def list_conflicts(
 
 @router.get("/metrics")
 async def get_metrics(
+    _: None = Depends(require_admin_non_local),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, object]:
     return {
@@ -92,6 +153,7 @@ async def get_metrics(
 
 @router.get("/config")
 async def get_config_state(
+    _: None = Depends(require_admin_non_local),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, object]:
     return {

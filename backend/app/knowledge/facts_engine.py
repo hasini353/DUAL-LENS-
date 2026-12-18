@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from pathlib import Path
 
 from app.knowledge.hybrid_retriever import tokenize
 from app.models.schemas import StructuredFact
+
+logger = logging.getLogger("au_compass.facts")
 
 
 class FactsEngine:
@@ -124,4 +127,111 @@ class FactsEngine:
                 scored.append((overlap, fact))
 
         scored.sort(key=lambda item: item[0], reverse=True)
-        return [item[1] for item in scored[:limit]]
+        top_overlap = scored[0][0] if scored else 0
+        min_accepted = top_overlap - 1 if top_overlap >= 3 else (2 if top_overlap >= 2 else 1)
+        return [item[1] for item in scored if item[0] >= min_accepted][:limit]
+
+
+class PostgresFactsEngine(FactsEngine):
+    """PostgreSQL-backed Structured Banking Fact Engine (falls back to SQLite if unconfigured)."""
+
+    def __init__(self, database_url: str, fallback_sqlite_path: str) -> None:
+        self._database_url = database_url
+        self._pg_conn = None
+        if database_url:
+            try:
+                import psycopg  # type: ignore[import-untyped]
+                from psycopg.rows import dict_row  # type: ignore[import-untyped]
+
+                self._pg = psycopg
+                self._dict_row = dict_row
+                with self._pg.connect(database_url) as conn:
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS structured_facts (
+                            fact_id TEXT PRIMARY KEY,
+                            product_slug TEXT NOT NULL,
+                            product_name TEXT NOT NULL,
+                            category TEXT NOT NULL,
+                            fact_type TEXT NOT NULL,
+                            metric_name TEXT NOT NULL,
+                            metric_value TEXT NOT NULL,
+                            unit TEXT NOT NULL,
+                            conditions TEXT NOT NULL,
+                            effective_date TEXT NOT NULL,
+                            source_url TEXT NOT NULL,
+                            doc_version INTEGER NOT NULL,
+                            status TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.commit()
+                self._pg_conn = True
+                return
+            except Exception as exc:
+                logger.warning("PostgreSQL unavailable (%s); using SQLite fallback.", exc)
+        super().__init__(fallback_sqlite_path)
+
+    def seed_facts(self, facts: list[StructuredFact]) -> None:
+        if not self._pg_conn:
+            super().seed_facts(facts)
+            return
+        with self._pg.connect(self._database_url) as conn:
+            for f in facts:
+                conn.execute(
+                    """
+                    INSERT INTO structured_facts (
+                        fact_id, product_slug, product_name, category, fact_type,
+                        metric_name, metric_value, unit, conditions, effective_date,
+                        source_url, doc_version, status
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (fact_id) DO UPDATE SET
+                        metric_value = EXCLUDED.metric_value,
+                        conditions = EXCLUDED.conditions,
+                        effective_date = EXCLUDED.effective_date,
+                        doc_version = EXCLUDED.doc_version,
+                        status = EXCLUDED.status
+                    """,
+                    (
+                        f.fact_id,
+                        f.product_slug,
+                        f.product_name,
+                        f.category,
+                        f.fact_type,
+                        f.metric_name,
+                        f.metric_value,
+                        f.unit,
+                        f.conditions,
+                        f.effective_date,
+                        f.source_url,
+                        f.doc_version,
+                        f.status,
+                    ),
+                )
+            conn.commit()
+
+    def list_facts(self, *, requested_date: str | None = None) -> list[StructuredFact]:
+        if not self._pg_conn:
+            return super().list_facts(requested_date=requested_date)
+        with self._pg.connect(self._database_url, row_factory=self._dict_row) as conn:
+            if requested_date:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM structured_facts
+                    WHERE effective_date <= %s
+                    ORDER BY effective_date DESC, doc_version DESC
+                    """,
+                    (requested_date,),
+                ).fetchall()
+                seen: set[tuple[str, str]] = set()
+                selected: list[StructuredFact] = []
+                for row in rows:
+                    key = (str(row["product_slug"]), str(row["metric_name"]))
+                    if key not in seen:
+                        seen.add(key)
+                        selected.append(StructuredFact(**dict(row)))
+                return selected
+            rows = conn.execute(
+                "SELECT * FROM structured_facts WHERE status = 'CURRENT'"
+            ).fetchall()
+            return [StructuredFact(**dict(row)) for row in rows]

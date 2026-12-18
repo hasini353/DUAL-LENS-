@@ -9,6 +9,8 @@ const STOP_WORDS = new Set([
   'compare', 'difference', 'versus', 'vs', 'between',
   'have', 'query', 'question', 'questions', 'help', 'ask', 'info', 'information',
   'details', 'need', 'want', 'know', 'looking', 'something',
+  'mean', 'means', 'meaning', 'simple', 'plain', 'language', 'words', 'banking',
+  'और', 'के', 'की', 'का', 'को', 'में', 'से', 'पर', 'क्या', 'हैं', 'है', 'कौन', 'लिए', 'नियम',
 ]);
 
 const QUERY_EXPANSIONS: Record<string, string[]> = {
@@ -47,8 +49,12 @@ const QUERY_EXPANSIONS: Record<string, string[]> = {
   atm: ['debit', 'card', 'pin'],
   खाता: ['account', 'savings'],
   खोलना: ['open', 'opening', 'kyc'],
+  बचत: ['savings', 'account'],
   दस्तावेज: ['documents', 'kyc', 'aadhaar', 'pan'],
   शुल्क: ['charges', 'fee', 'schedule'],
+  सेवा: ['service', 'charges', 'fee'],
+  न्यूनतम: ['minimum', 'amb', 'balance'],
+  बैलेंस: ['balance', 'amb', 'aqb'],
   ब्याज: ['interest', 'fd'],
   मदद: ['support', 'escalation'],
 };
@@ -244,8 +250,13 @@ export class HybridRetriever {
     if (this.docs.length === 0) return [];
     const baseRawTerms = Array.from(
       new Set(
-        (query.toLowerCase().replaceAll('zenith+', 'zenithplus').match(/[a-z0-9\u0900-\u097f]+/g) ?? [])
-          .filter((w) => !STOP_WORDS.has(w)),
+        (
+          query
+            .toLowerCase()
+            .replaceAll('zenith+', 'zenithplus')
+            .replace(/['’]s\b/g, '')
+            .match(/[a-z0-9\u0900-\u097f]+/g) ?? []
+        ).filter((w) => !STOP_WORDS.has(w) && w.length >= 2),
       ),
     );
     const fuzzyMap = new Map<string, string>();
@@ -283,6 +294,17 @@ export class HybridRetriever {
     const rawQueryTerms = Array.from(
       new Set(baseRawTerms.map((w) => fuzzyMap.get(w) ?? w)),
     );
+
+    const unseenDomainTerms = rawQueryTerms.filter(
+      (t) => /^[a-z]{4,}$/.test(t) && !this.idf.has(t) && !QUERY_EXPANSIONS[t],
+    );
+    if (
+      unseenDomainTerms.length >= 2 &&
+      rawQueryTerms.length > 0 &&
+      unseenDomainTerms.length / rawQueryTerms.length >= 0.3
+    ) {
+      return [];
+    }
 
     const hits: RetrievalHit[] = [];
     for (let idx = 0; idx < this.docs.length; idx += 1) {
@@ -364,5 +386,10 @@ export function queryStructuredFacts(
   }
 
   scored.sort((a, b) => b.overlap - a.overlap);
-  return scored.slice(0, limit).map((item) => item.fact);
+  const topOverlap = scored[0]?.overlap ?? 0;
+  const minAccepted = topOverlap >= 3 ? topOverlap - 1 : topOverlap >= 2 ? 2 : 1;
+  return scored
+    .filter((item) => item.overlap >= minAccepted)
+    .slice(0, limit)
+    .map((item) => item.fact);
 }

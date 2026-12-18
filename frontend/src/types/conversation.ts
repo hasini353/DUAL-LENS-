@@ -5,6 +5,19 @@ export type ConversationGroup =
   | 'Older';
 
 export type SupportedLanguage = 'EN' | 'HI' | 'Hinglish';
+export type LanguagePreference = SupportedLanguage | 'AUTO';
+
+export interface VerificationTelemetry {
+  grounded: boolean;
+  evidenceScore: number;
+  claimsChecked: number;
+  claimsSupported: number;
+  hasConflictWarning: boolean;
+  conflictDetails: string | null;
+  engineMode?: 'dual_engine' | 'structured_facts' | 'hybrid_rag' | 'guardrail';
+  factsMatched?: number;
+  citationDomainsVerified?: boolean;
+}
 
 export interface SourceCitation {
   docId: string;
@@ -60,6 +73,8 @@ export type AssistantSectionBlock =
 export interface AssistantResponsePayload {
   category: string;
   updatedDate?: string;
+  requestedDate?: string | null;
+  route?: string;
   verificationLabel: string;
   verificationNote: string;
   blocks: AssistantSectionBlock[];
@@ -68,6 +83,7 @@ export interface AssistantResponsePayload {
   followUpQuestions: string[];
   detectedLanguage?: SupportedLanguage;
   decision?: 'answer' | 'clarify' | 'refuse' | 'escalate';
+  verification?: VerificationTelemetry;
   latencyMs?: number;
   estimatedCostUsd?: number;
 }

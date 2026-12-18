@@ -25,7 +25,7 @@ STANDALONE_TOPIC_RE = re.compile(
 OUT_OF_SCOPE_PATTERNS = [
     re.compile(r"\b(weather|forecast|cricket|ipl|movie|recipe|bitcoin|stock\s+tip|crypto|horoscope)\b", re.IGNORECASE),
     re.compile(r"\b(instagram|facebook|whatsapp|youtube|netflix|spotify|tiktok|snapchat|gmail|quantum|physics|poem|poetry|essay|celebrity|politics|election)\b", re.IGNORECASE),
-    re.compile(r"\b(hdfc|icici|sbi|axis\s+bank|kotak)\s+(rate|charges|account|card)\b", re.IGNORECASE),
+    re.compile(r"\b(hdfc|icici|sbi|axis\s+bank|kotak|yes\s+bank|indusind|pnb)\b.*\b(rate|rates|charges|fee|fees|account|card|loan|fd)\b", re.IGNORECASE),
 ]
 
 COMPARISON_PATTERNS = re.compile(

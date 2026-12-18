@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: au-compass-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: prod
+      - key: LLM_PROVIDER
+        value: local_grounded
+      - key: STORAGE_PROVIDER
+        value: local
+      - key: SESSION_PROVIDER
+        value: sqlite
+      - key: FACTS_PROVIDER
+        value: sqlite
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: ADMIN_API_TOKEN
+        generateValue: true
+
+  - type: web
+    name: au-compass-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: au-compass-api
+          property: host
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

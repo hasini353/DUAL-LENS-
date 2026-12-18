@@ -18,7 +18,7 @@ from app.ingestion.versioned_store import (
     S3StorageBackend,
     VersionedDocumentStore,
 )
-from app.knowledge.facts_engine import FactsEngine
+from app.knowledge.facts_engine import FactsEngine, PostgresFactsEngine
 from app.knowledge.hybrid_retriever import HybridRetriever
 from app.orchestration.pipeline import CompassOrchestrator
 from app.orchestration.session_store import (
@@ -81,7 +81,11 @@ def create_container(settings: Settings | None = None) -> AppContainer:
     doc_store = VersionedDocumentStore(storage_backend)
     doc_store.seed_if_empty(build_seed_documents(), build_seed_conflicts())
 
-    facts_engine = FactsEngine(cfg.sqlite_db_path)
+    facts_engine: FactsEngine = (
+        PostgresFactsEngine(cfg.database_url, cfg.sqlite_db_path)
+        if cfg.facts_provider == "postgres"
+        else FactsEngine(cfg.sqlite_db_path)
+    )
     facts_engine.seed_facts(build_seed_facts())
 
     session_store: SessionStore = (
@@ -103,6 +107,7 @@ def create_container(settings: Settings | None = None) -> AppContainer:
         allowed_domains=cfg.allowed_domain_list,
         default_sitemap_url=cfg.sitemap_url,
         crawl_interval_hours=cfg.crawl_interval_hours,
+        facts_engine=facts_engine,
     )
     orchestrator = CompassOrchestrator(
         settings=cfg,

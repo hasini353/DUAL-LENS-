@@ -5,7 +5,7 @@ export interface LocalServerConfig {
   appEnv: string;
   apiVersion: string;
   configVersion: string;
-  llmProvider: 'local_grounded' | 'ollama';
+  llmProvider: 'auto' | 'local_grounded' | 'ollama';
   ollamaBaseUrl: string;
   ollamaModel: string;
   maxOutputTokens: number;
@@ -15,18 +15,28 @@ export interface LocalServerConfig {
   crawlIntervalHours: number;
   minEvidenceScore: number;
   dataDir: string;
+  snapshotRootDir: string;
   adminToken: string;
+  corsOrigins: string[];
   allowedDomains: string[];
 }
 
 export function loadConfig(overrides: Partial<LocalServerConfig> = {}): LocalServerConfig {
   const defaultDataDir = path.resolve(process.cwd(), 'data');
+  const defaultSnapshotRoot = path.resolve(process.cwd(), '..', 'sample-snapshot');
+  const appEnv = process.env.APP_ENV ?? 'local';
+  const rawAdminToken = process.env.ADMIN_API_TOKEN ?? (appEnv === 'local' ? 'local-admin-dev-token' : '');
   return {
     port: Number(process.env.PORT ?? 8000),
-    appEnv: process.env.APP_ENV ?? 'local',
+    appEnv,
     apiVersion: process.env.API_VERSION ?? 'v1',
     configVersion: process.env.CONFIG_VERSION ?? '2026.12.1',
-    llmProvider: process.env.LLM_PROVIDER === 'ollama' ? 'ollama' : 'local_grounded',
+    llmProvider:
+      process.env.LLM_PROVIDER === 'local_grounded'
+        ? 'local_grounded'
+        : process.env.LLM_PROVIDER === 'ollama'
+          ? 'ollama'
+          : 'auto',
     ollamaBaseUrl: process.env.OLLAMA_BASE_URL ?? 'http://localhost:11434',
     ollamaModel: process.env.OLLAMA_MODEL ?? 'llama3.2:3b',
     maxOutputTokens: Number(process.env.MAX_OUTPUT_TOKENS ?? 512),
@@ -36,7 +46,12 @@ export function loadConfig(overrides: Partial<LocalServerConfig> = {}): LocalSer
     crawlIntervalHours: Number(process.env.CRAWL_INTERVAL_HOURS ?? 24),
     minEvidenceScore: Number(process.env.MIN_EVIDENCE_SCORE ?? 0.16),
     dataDir: process.env.LOCAL_DATA_DIR ?? defaultDataDir,
-    adminToken: process.env.ADMIN_API_TOKEN ?? 'local-admin-dev-token',
+    snapshotRootDir: process.env.SNAPSHOT_ROOT_DIR ?? defaultSnapshotRoot,
+    adminToken: rawAdminToken,
+    corsOrigins: (process.env.CORS_ORIGINS ?? '*')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean),
     allowedDomains: (
       process.env.ALLOWED_DOMAINS ?? 'www.au.bank.in,au.bank.in,www.aubank.in,aubank.in'
     )

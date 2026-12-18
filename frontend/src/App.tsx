@@ -1,16 +1,42 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppShell } from './components/layout/AppShell';
 import type { AuthUserProfile } from './components/layout/AuthModal';
 import { loadActiveUser } from './components/layout/Navbar';
+import { SourcesAndOpsModal } from './components/layout/SourcesAndOpsModal';
 import { useConversations } from './hooks/useConversations';
 import { HomePage } from './pages/HomePage';
-import type { SupportedLanguage } from './types/conversation';
+import type { LanguagePreference } from './types/conversation';
+
+function isAdminRouteRequested(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return (
+    params.get('admin') === '1' ||
+    window.location.hash.toLowerCase().includes('admin')
+  );
+}
 
 export function App() {
-  const [selectedLanguage, setSelectedLanguage] = useState<SupportedLanguage>('EN');
+  const [selectedLanguage, setSelectedLanguage] = useState<LanguagePreference>('AUTO');
+  const [requestedDate, setRequestedDate] = useState<string | null>(null);
+  const [adminOpen, setAdminOpen] = useState<boolean>(isAdminRouteRequested);
   const [currentUser, setCurrentUser] = useState<AuthUserProfile | null>(
     loadActiveUser,
   );
+
+  useEffect(() => {
+    const onHashOrPop = () => {
+      if (isAdminRouteRequested()) {
+        setAdminOpen(true);
+      }
+    };
+    window.addEventListener('hashchange', onHashOrPop);
+    window.addEventListener('popstate', onHashOrPop);
+    return () => {
+      window.removeEventListener('hashchange', onHashOrPop);
+      window.removeEventListener('popstate', onHashOrPop);
+    };
+  }, []);
 
   const {
     conversations,
@@ -31,37 +57,51 @@ export function App() {
     toggleArchiveConversation,
   } = useConversations(
     selectedLanguage,
-    null,
+    requestedDate,
     currentUser?.email ?? 'guest',
   );
 
   return (
-    <AppShell
-      conversations={conversations}
-      activeConversationId={activeConversationId}
-      samplesHidden={samplesHidden}
-      selectedLanguage={selectedLanguage}
-      currentUser={currentUser}
-      onUserChange={setCurrentUser}
-      onSelectLanguage={setSelectedLanguage}
-      onSelectConversation={selectConversation}
-      onNewChat={startNewChat}
-      onClearSamples={clearSamples}
-      onRestoreSamples={restoreSamples}
-      onRenameConversation={renameConversation}
-      onDeleteConversation={deleteConversation}
-      onTogglePinConversation={togglePinConversation}
-      onToggleArchiveConversation={toggleArchiveConversation}
-    >
-      <HomePage
-        activeConversation={activeConversation}
-        isGenerating={isGenerating}
+    <>
+      <AppShell
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        samplesHidden={samplesHidden}
         selectedLanguage={selectedLanguage}
-        onSubmitQuery={submitQuestion}
-        onRetryMessage={retryMessage}
-        onFeedback={setMessageFeedback}
+        requestedDate={requestedDate}
+        currentUser={currentUser}
+        onUserChange={setCurrentUser}
+        onSelectLanguage={setSelectedLanguage}
+        onSelectRequestedDate={setRequestedDate}
+        onSelectConversation={selectConversation}
+        onNewChat={startNewChat}
+        onClearSamples={clearSamples}
+        onRestoreSamples={restoreSamples}
+        onRenameConversation={renameConversation}
+        onDeleteConversation={deleteConversation}
+        onTogglePinConversation={togglePinConversation}
+        onToggleArchiveConversation={toggleArchiveConversation}
+      >
+        <HomePage
+          activeConversation={activeConversation}
+          isGenerating={isGenerating}
+          selectedLanguage={selectedLanguage}
+          onSubmitQuery={submitQuestion}
+          onRetryMessage={retryMessage}
+          onFeedback={setMessageFeedback}
+        />
+      </AppShell>
+
+      <SourcesAndOpsModal
+        open={adminOpen}
+        onClose={() => {
+          setAdminOpen(false);
+          if (window.location.hash.toLowerCase().includes('admin')) {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+        }}
       />
-    </AppShell>
+    </>
   );
 }
 

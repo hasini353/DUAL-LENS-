@@ -16,9 +16,11 @@ from app.models.schemas import (
     AssistantSectionBlock,
     BankingCardHighlight,
     BankingInfoCardData,
+    CardsBlock,
     HeadingBlock,
     ListBlock,
     ParagraphBlock,
+    QueryRoute,
     StructuredFact,
     SupportedLanguage,
     TableBlock,
@@ -47,6 +49,8 @@ class LLMProvider(Protocol):
         facts: list[StructuredFact],
         is_personalized_advice: bool,
         has_conflict: bool,
+        route: QueryRoute = "rag",
+        requested_date: str | None = None,
     ) -> LLMGenerationResult: ...
 
 
@@ -268,6 +272,8 @@ class LocalGroundedLLMProvider:
         facts: list[StructuredFact],
         is_personalized_advice: bool,
         has_conflict: bool,
+        route: QueryRoute = "rag",
+        requested_date: str | None = None,
     ) -> LLMGenerationResult:
         top_doc = hits[0].document
         primary_summary, extra_sentences = _extract_readable_summary(
@@ -289,10 +295,24 @@ class LocalGroundedLLMProvider:
             if s not in key_points:
                 key_points.append(s)
 
+        if route == "hybrid" and len(hits) > 1:
+            for extra_hit in hits[1:3]:
+                extra_summary, _ = _extract_readable_summary(
+                    extra_hit.document.clean_text, language
+                )
+                clean_title = re.sub(
+                    r"^AU (?:Small Finance )?Bank\s*[—-]\s*",
+                    "",
+                    extra_hit.document.title,
+                    flags=re.IGNORECASE,
+                )
+                if extra_summary and extra_summary not in key_points:
+                    key_points.append(f"**{clean_title}:** {extra_summary}")
+
         if key_points:
             blocks.append(ListBlock(ordered=False, items=key_points[:3]))
 
-        wants_table = bool(
+        wants_table = route == "hybrid" or bool(
             re.search(
                 r"\b(compare|difference|vs|versus|variants?|options?|tiers?|slabs?|limits?)\b",
                 query,
@@ -301,7 +321,7 @@ class LocalGroundedLLMProvider:
         )
 
         # Include structured comparison/schedule table only when comparing or asking about variants/limits
-        if wants_table:
+        if wants_table and top_doc.tables:
             for tbl in top_doc.tables[:1]:
                 headers = [str(h) for h in tbl.get("headers", [])]  # type: ignore[union-attr]
                 rows = [
@@ -316,6 +336,26 @@ class LocalGroundedLLMProvider:
                             rows=rows,
                         )
                     )
+        elif wants_table and route == "hybrid" and len(hits) >= 2:
+            blocks.append(
+                TableBlock(
+                    caption="Side-by-Side Comparison",
+                    headers=["Topic / Product", "Updated Date", "Quick Summary"],
+                    rows=[
+                        [
+                            re.sub(
+                                r"^AU (?:Small Finance )?Bank\s*[—-]\s*",
+                                "",
+                                h.document.title,
+                                flags=re.IGNORECASE,
+                            ),
+                            format_friendly_date(h.document.effective_date),
+                            _extract_readable_summary(h.document.clean_text, language)[0],
+                        ]
+                        for h in hits[:3]
+                    ],
+                )
+            )
 
         combined_text = " ".join([primary_summary] + key_points)
         glossary_items = _extract_relevant_terms(combined_text, language)
@@ -334,6 +374,32 @@ class LocalGroundedLLMProvider:
                 )
             )
 
+        if facts and (route in ("facts", "hybrid") or requested_date):
+            blocks.append(
+                CardsBlock(
+                    items=[
+                        BankingInfoCardData(
+                            id=f.fact_id,
+                            title=f"{f.product_name} · {f.metric_name}",
+                            category=f"Fact Engine · v{f.doc_version} ({f.status})",
+                            summary=f.metric_value,
+                            highlights=[
+                                BankingCardHighlight(
+                                    label="Effective Date",
+                                    value=format_friendly_date(f.effective_date),
+                                ),
+                                *(
+                                    [BankingCardHighlight(label="Rule / Scope", value=f.conditions)]
+                                    if f.conditions
+                                    else []
+                                ),
+                            ],
+                        )
+                        for f in facts[:3]
+                    ]
+                )
+            )
+
         if has_conflict:
             blocks.append(
                 ParagraphBlock(
@@ -345,7 +411,9 @@ class LocalGroundedLLMProvider:
             )
 
         plain_text = " ".join(
-            [primary_summary] + key_points + glossary_items + [f.metric_value for f in facts[:2]]
+            [primary_summary]
+            + key_points
+            + [f"{f.product_name} {f.metric_name}: {f.metric_value}" for f in facts[:3]]
         )
         follow_ups = _default_follow_ups(language, top_doc.category)
 
@@ -387,6 +455,8 @@ class BedrockLLMProvider:
         facts: list[StructuredFact],
         is_personalized_advice: bool,
         has_conflict: bool,
+        route: QueryRoute = "rag",
+        requested_date: str | None = None,
     ) -> LLMGenerationResult:
         try:
             import boto3  # type: ignore[import-untyped]
@@ -454,6 +524,8 @@ class BedrockLLMProvider:
                 facts=facts,
                 is_personalized_advice=is_personalized_advice,
                 has_conflict=has_conflict,
+                route=route,
+                requested_date=requested_date,
             )
 
 
@@ -483,6 +555,8 @@ class OpenAICompatibleLLMProvider:
         facts: list[StructuredFact],
         is_personalized_advice: bool,
         has_conflict: bool,
+        route: QueryRoute = "rag",
+        requested_date: str | None = None,
     ) -> LLMGenerationResult:
         is_local_endpoint = any(
             host in self._base_url.lower()
@@ -496,6 +570,8 @@ class OpenAICompatibleLLMProvider:
                 facts=facts,
                 is_personalized_advice=is_personalized_advice,
                 has_conflict=has_conflict,
+                route=route,
+                requested_date=requested_date,
             )
 
         evidence_text = "\n".join(
@@ -556,4 +632,6 @@ class OpenAICompatibleLLMProvider:
                 facts=facts,
                 is_personalized_advice=is_personalized_advice,
                 has_conflict=has_conflict,
+                route=route,
+                requested_date=requested_date,
             )

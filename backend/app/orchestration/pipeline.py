@@ -118,7 +118,9 @@ class CompassOrchestrator:
         )
 
         # Step 2: Input Guard (PII / Credentials / Prompt Injection)
-        guard = evaluate_input_guard(request.query)
+        attachments = " ".join(request.attachment_names[:10]) if request.attachment_names else ""
+        guard_input = f"{request.query}\n{attachments}" if attachments else request.query
+        guard = evaluate_input_guard(guard_input)
         if not guard.allowed:
             latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
             cost_usd = estimate_interaction_cost_usd(
@@ -341,6 +343,8 @@ class CompassOrchestrator:
             facts=facts,
             is_personalized_advice=plan.is_personalized_advice,
             has_conflict=verification_pre.has_conflict_warning,
+            route=plan.route,
+            requested_date=request.requested_date,
         )
 
         # Step 7: Output Safety + Claim Verification
@@ -351,6 +355,7 @@ class CompassOrchestrator:
             facts=facts,
             conflicts=conflicts,
             guardrail_flags=output_flags,
+            route=plan.route,
         )
 
         if not safe_ok:
@@ -387,13 +392,31 @@ class CompassOrchestrator:
             used_retrieval=True,
         )
 
+        engine_badge = (
+            "Dual-Engine (RAG + Facts)"
+            if verification.engine_mode == "dual_engine"
+            else "Fact Engine"
+            if verification.engine_mode == "structured_facts"
+            else "Hybrid RAG"
+        )
+        pit_note = (
+            f" · Historical lookup ({request.requested_date}): v{top_doc.version} {top_doc.status}"
+            if request.requested_date
+            else ""
+        )
         verification_label = (
-            f"Verified from {len(citations)} official AU Bank page(s)"
+            f"Verified · {engine_badge} · {len(citations)} official page(s)"
             if verification.grounded
             else "Partial match — please double-check the official AU Bank link"
         )
         verification_note = (
-            f"Information updated / effective as of {format_friendly_date(top_doc.effective_date)}"
+            f"Effective as of {format_friendly_date(top_doc.effective_date)} (v{top_doc.version} · {top_doc.status})"
+            + pit_note
+            + (
+                f" · {verification.facts_matched} validated fact(s) fused"
+                if verification.facts_matched
+                else ""
+            )
             + (
                 f" · Conflict notice: {verification.conflict_details}"
                 if verification.has_conflict_warning

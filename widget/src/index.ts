@@ -166,6 +166,19 @@ function buildLocalFallbackResponse(query: string): WidgetMessage {
   };
 }
 
+function appendFormattedInlineText(container: HTMLElement, rawText: string): void {
+  const parts = rawText.split(/(\*\*[^*]+\*\*)/g);
+  for (const part of parts) {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      const strong = document.createElement('strong');
+      strong.textContent = part.slice(2, -2);
+      container.appendChild(strong);
+    } else if (part) {
+      container.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
 function getSpeechRecognitionCtor(): (new () => SpeechRecognitionInstance) | null {
   const w = window as unknown as {
     SpeechRecognition?: new () => SpeechRecognitionInstance;
@@ -264,12 +277,23 @@ export class AUCompassElement extends HTMLElement {
       const listBlock = Array.isArray(data.blocks)
         ? data.blocks.find((b: { type?: string; items?: string[] }) => b.type === 'list')
         : null;
+      const cardsBlock = Array.isArray(data.blocks)
+        ? data.blocks.find((b: { type?: string; items?: Array<{ title?: string; summary?: string }> }) => b.type === 'cards')
+        : null;
       const summaryParts: string[] = [];
       if (paragraphBlock?.text) {
         summaryParts.push(paragraphBlock.text);
       }
       if (listBlock?.items?.length) {
         summaryParts.push(listBlock.items.slice(0, 2).join(' • '));
+      }
+      if (cardsBlock?.items?.length) {
+        summaryParts.push(
+          cardsBlock.items
+            .slice(0, 2)
+            .map((c: { title?: string; summary?: string }) => `• ${c.title}: ${c.summary}`)
+            .join('\n'),
+        );
       }
 
       const updatedDate =
@@ -279,6 +303,11 @@ export class AUCompassElement extends HTMLElement {
             ? String(data.citations[0].effective_date)
             : '';
 
+      const claimsBadge =
+        data.verification && typeof data.verification.claims_supported === 'number'
+          ? ` · ${data.verification.claims_supported}/${data.verification.claims_checked} claims verified`
+          : '';
+
       this.messages.push({
         role: 'assistant',
         text: summaryParts.join('\n\n') || data.verification_label || 'Verified response received.',
@@ -287,7 +316,7 @@ export class AUCompassElement extends HTMLElement {
             ? data.citations
             : [],
         followUps: Array.isArray(data.follow_up_questions) ? data.follow_up_questions : [],
-        badge: `${data.verification_label ?? 'Verified'}${updatedDate ? ` · Updated: ${updatedDate}` : ''}`,
+        badge: `${data.verification_label ?? 'Verified'}${updatedDate ? ` · Updated: ${updatedDate}` : ''}${claimsBadge}`,
       });
     } catch {
       this.messages.push(buildLocalFallbackResponse(query));
@@ -630,13 +659,14 @@ export class AUCompassElement extends HTMLElement {
           }
 
           const textEl = document.createElement('div');
-          textEl.textContent = msg.text;
+          appendFormattedInlineText(textEl, msg.text);
           bubble.appendChild(textEl);
 
           if (msg.citations && msg.citations.length > 0) {
             const citWrap = document.createElement('div');
             citWrap.className = 'citations';
             for (const c of msg.citations) {
+              if (!/^https?:\/\//i.test(c.url)) continue;
               const link = document.createElement('a');
               link.className = 'citation-link';
               link.href = c.url;
@@ -681,6 +711,8 @@ export class AUCompassElement extends HTMLElement {
       form.className = 'footer';
       const input = document.createElement('input');
       input.type = 'text';
+      input.id = 'au-compass-widget-input';
+      input.name = 'query';
       input.className = 'input';
       input.placeholder = cfg.placeholder;
       input.setAttribute('aria-label', 'Ask AU Compass');

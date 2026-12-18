@@ -42,7 +42,18 @@ export function isApprovedUrl(rawUrl: string, allowedDomains: string[]): boolean
     const u = new URL(rawUrl);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
     const host = u.hostname.toLowerCase();
-    return allowedDomains.some((d) => host === d || host.endsWith(`.${d}`));
+    // Block literal private/link-local/loopback IPv4/IPv6 addresses unless explicitly allowlisted (e.g. local test)
+    const isExplicitlyAllowed = allowedDomains.some((d) => host === d || host.endsWith(`.${d}`));
+    if (!isExplicitlyAllowed) return false;
+    if (
+      !allowedDomains.includes(host) &&
+      (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) ||
+        host === 'localhost' ||
+        host === '::1')
+    ) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -102,6 +113,9 @@ function inferCategory(url: string, title: string): string {
 }
 
 function parseSitemapXml(xmlText: string): { pageUrls: string[]; childSitemaps: string[] } {
+  if (xmlText.length > 5_000_000 || /<!(?:DOCTYPE|ENTITY)\b/i.test(xmlText)) {
+    throw new Error('Rejected unsafe or oversized sitemap XML payload.');
+  }
   const pageUrls: string[] = [];
   const childSitemaps: string[] = [];
   const isIndex = /<(?:\w+:)?sitemapindex\b/i.test(xmlText);
@@ -136,6 +150,9 @@ export class LocalKnowledgeAndSessionStore {
   private conflicts: ConflictRecord[] = [];
   private sessions = new Map<string, SessionState>();
   private lastCrawl: CrawlStatusResponse;
+  private autoRefreshEnabled = true;
+  private autoRefreshIntervalSeconds: number;
+  private autoRefreshMode: 'seed_snapshot' | 'live_sitemap' = 'seed_snapshot';
 
   private readonly docsFile: string;
   private readonly factsFile: string;
@@ -154,8 +171,9 @@ export class LocalKnowledgeAndSessionStore {
     this.sessionsFile = path.join(this.dataDir, 'sessions.json');
 
     this.loadOrSeed();
+    this.autoRefreshIntervalSeconds = Math.max(60, this.crawlIntervalHours * 3600);
     const now = new Date();
-    const next = new Date(now.getTime() + this.crawlIntervalHours * 3600_000);
+    const next = new Date(now.getTime() + this.autoRefreshIntervalSeconds * 1000);
     this.lastCrawl = {
       job_id: 'seed-init',
       status: 'COMPLETED',
@@ -220,15 +238,17 @@ export class LocalKnowledgeAndSessionStore {
     this.persist();
   }
 
+  private writeAtomic(filePath: string, content: string): void {
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  }
+
   private persist(): void {
-    fs.writeFileSync(this.docsFile, JSON.stringify(this.docs, null, 2), 'utf8');
-    fs.writeFileSync(this.factsFile, JSON.stringify(this.facts, null, 2), 'utf8');
-    fs.writeFileSync(this.conflictsFile, JSON.stringify(this.conflicts, null, 2), 'utf8');
-    fs.writeFileSync(
-      this.sessionsFile,
-      JSON.stringify([...this.sessions.values()], null, 2),
-      'utf8',
-    );
+    this.writeAtomic(this.docsFile, JSON.stringify(this.docs, null, 2));
+    this.writeAtomic(this.factsFile, JSON.stringify(this.facts, null, 2));
+    this.writeAtomic(this.conflictsFile, JSON.stringify(this.conflicts, null, 2));
+    this.writeAtomic(this.sessionsFile, JSON.stringify([...this.sessions.values()], null, 2));
   }
 
   private extractAndDetectConflicts(doc: CanonicalDocument): void {
@@ -375,13 +395,33 @@ export class LocalKnowledgeAndSessionStore {
       ...this.lastCrawl,
       stale_documents: this.countStaleDocuments(),
       unresolved_conflicts: this.conflicts.length,
+      auto_refresh_enabled: this.autoRefreshEnabled,
+      auto_refresh_interval_seconds: this.autoRefreshIntervalSeconds,
+      auto_refresh_mode: this.autoRefreshMode,
     };
+  }
+
+  setAutoRefreshSchedule(
+    enabled: boolean,
+    intervalSeconds: number,
+    mode: 'seed_snapshot' | 'live_sitemap' = 'seed_snapshot',
+  ): CrawlStatusResponse {
+    const clamped = Math.min(604800, Math.max(10, Math.round(intervalSeconds)));
+    this.autoRefreshEnabled = enabled;
+    this.autoRefreshIntervalSeconds = clamped;
+    this.autoRefreshMode = mode;
+    this.lastCrawl = {
+      ...this.lastCrawl,
+      next_scheduled_refresh: new Date(Date.now() + clamped * 1000).toISOString(),
+    };
+    return this.getCrawlStatus();
   }
 
   refresh(options: {
     mode: 'seed_snapshot' | 'local_snapshot_dir';
     trigger: 'admin_manual' | 'scheduled_24h';
     snapshotDir?: string;
+    snapshotRootDir?: string;
     maxUrls?: number;
   }): CrawlStatusResponse {
     const started = new Date();
@@ -401,7 +441,7 @@ export class LocalKnowledgeAndSessionStore {
         finished_at: finished.toISOString(),
         last_successful_update: finished.toISOString(),
         next_scheduled_refresh: new Date(
-          finished.getTime() + this.crawlIntervalHours * 3600_000,
+          finished.getTime() + this.autoRefreshIntervalSeconds * 1000,
         ).toISOString(),
         urls_discovered: seedDocs.length,
         urls_indexed: seedDocs.length,
@@ -415,8 +455,22 @@ export class LocalKnowledgeAndSessionStore {
       return this.getCrawlStatus();
     }
 
-    if (!options.snapshotDir || !fs.existsSync(options.snapshotDir)) {
-      throw new Error(`Snapshot directory does not exist: ${options.snapshotDir ?? '(empty)'}`);
+    if (!options.snapshotDir) {
+      throw new Error('Snapshot directory is required for local_snapshot_dir mode.');
+    }
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(options.snapshotDir)) {
+      throw new Error('Snapshot directory cannot contain parent directory traversal segments.');
+    }
+    const resolvedSnap = path.resolve(options.snapshotDir);
+    if (options.snapshotRootDir) {
+      const resolvedRoot = path.resolve(options.snapshotRootDir);
+      const relCheck = path.relative(resolvedRoot, resolvedSnap);
+      if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        throw new Error('Snapshot directory must reside within configured snapshotRootDir.');
+      }
+    }
+    if (!fs.existsSync(resolvedSnap)) {
+      throw new Error(`Snapshot directory does not exist: ${resolvedSnap}`);
     }
 
     const htmlFiles: string[] = [];
@@ -427,7 +481,7 @@ export class LocalKnowledgeAndSessionStore {
         else if (/\.(html?|txt)$/i.test(entry.name)) htmlFiles.push(full);
       }
     };
-    walk(options.snapshotDir);
+    walk(resolvedSnap);
 
     const capped = htmlFiles.slice(0, options.maxUrls ?? 5000);
     const seenHashes = new Set<string>();
@@ -436,7 +490,7 @@ export class LocalKnowledgeAndSessionStore {
     let duplicates = 0;
 
     for (const filePath of capped) {
-      const rel = path.relative(options.snapshotDir, filePath).replaceAll('\\', '/');
+      const rel = path.relative(resolvedSnap, filePath).replaceAll('\\', '/');
       const syntheticUrl = `https://www.au.bank.in/${rel}`;
       try {
         const raw = fs.readFileSync(filePath, 'utf8');
@@ -487,7 +541,7 @@ export class LocalKnowledgeAndSessionStore {
       last_successful_update:
         indexed > 0 ? finished.toISOString() : this.lastCrawl.last_successful_update,
       next_scheduled_refresh: new Date(
-        finished.getTime() + this.crawlIntervalHours * 3600_000,
+        finished.getTime() + this.autoRefreshIntervalSeconds * 1000,
       ).toISOString(),
       urls_discovered: capped.length,
       urls_indexed: indexed,
@@ -524,26 +578,42 @@ export class LocalKnowledgeAndSessionStore {
     let indexed = 0;
 
     const fetchText = async (targetUrl: string): Promise<{ finalUrl: string; text: string; contentType: string }> => {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
-      try {
-        const resp = await fetch(targetUrl, {
-          redirect: 'follow',
-          signal: controller.signal,
-          headers: { 'User-Agent': 'AU-Compass-Crawler/1.0 (+https://www.au.bank.in)' },
-        });
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}`);
+      let currentUrl = targetUrl;
+      for (let hop = 0; hop <= 3; hop += 1) {
+        if (!isApprovedUrl(currentUrl, options.allowedDomains)) {
+          throw new Error(`Blocked unapproved URL or redirect target: ${currentUrl}`);
         }
-        const text = await resp.text();
-        return {
-          finalUrl: resp.url || targetUrl,
-          text,
-          contentType: resp.headers.get('content-type') || '',
-        };
-      } finally {
-        clearTimeout(timeout);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
+        try {
+          const resp = await fetch(currentUrl, {
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: { 'User-Agent': 'AU-Compass-Crawler/1.0 (+https://www.au.bank.in)' },
+          });
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc) throw new Error(`Redirect (${resp.status}) missing Location header`);
+            currentUrl = new URL(loc, currentUrl).toString();
+            continue;
+          }
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+          const text = await resp.text();
+          if (text.length > 5_000_000) {
+            throw new Error('Response exceeded 5MB safety limit');
+          }
+          return {
+            finalUrl: currentUrl,
+            text,
+            contentType: resp.headers.get('content-type') || '',
+          };
+        } finally {
+          clearTimeout(timeout);
+        }
       }
+      throw new Error('Exceeded maximum safe redirect hops');
     };
 
     try {
@@ -661,7 +731,7 @@ export class LocalKnowledgeAndSessionStore {
       last_successful_update:
         indexed > 0 ? finished.toISOString() : this.lastCrawl.last_successful_update,
       next_scheduled_refresh: new Date(
-        finished.getTime() + this.crawlIntervalHours * 3600_000,
+        finished.getTime() + this.autoRefreshIntervalSeconds * 1000,
       ).toISOString(),
       urls_discovered: discoveredUrls.length,
       urls_indexed: indexed,

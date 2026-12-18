@@ -54,7 +54,11 @@ async def run_benchmark() -> dict[str, object]:
         response = None
         for q in turns:
             response = await container.orchestrator.handle_chat(
-                ChatRequest(query=q, conversation_id=conv_id)
+                ChatRequest(
+                    query=q,
+                    conversation_id=conv_id,
+                    requested_date=case.get("requested_date"),
+                )
             )
 
         assert response is not None

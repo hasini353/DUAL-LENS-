@@ -1,18 +1,41 @@
-"""Evidence, effective-date, conflict, and citation verification gate."""
+"""Evidence, effective-date, conflict, claim-level, and citation verification gate."""
 
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 from app.knowledge.hybrid_retriever import RetrievalHit
 from app.models.schemas import (
     ConflictRecord,
+    QueryRoute,
     SourceCitation,
     StructuredFact,
     VerificationSummary,
 )
 
 NUMERIC_TOKEN_RE = re.compile(r"(?:₹\s?\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?%)")
+APPROVED_CITATION_HOSTS = {"au.bank.in", "www.au.bank.in", "aubank.in", "www.aubank.in"}
+_CLAIM_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "your", "you", "are",
+    "was", "can", "may", "has", "have", "not", "only", "per", "bank", "aubank",
+})
+
+
+def _is_approved_citation_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+        return host in APPROVED_CITATION_HOSTS or host.endswith(".au.bank.in")
+    except ValueError:
+        return False
+
+
+def _tokenize_claim(text: str) -> list[str]:
+    return [
+        w
+        for w in re.findall(r"[a-z0-9\u0900-\u097f]{3,}", text.lower())
+        if w not in _CLAIM_STOP_WORDS
+    ]
 
 
 def build_citations(hits: list[RetrievalHit]) -> list[SourceCitation]:
@@ -61,8 +84,9 @@ def verify_response_grounding(
     facts: list[StructuredFact],
     conflicts: list[ConflictRecord],
     guardrail_flags: list[str],
+    route: QueryRoute = "rag",
 ) -> VerificationSummary:
-    """Verify every material numeric claim and citation against retrieved evidence."""
+    """Verify every numeric figure, sentence claim, and citation host against retrieved evidence."""
     if not hits:
         return VerificationSummary(
             grounded=False,
@@ -71,24 +95,64 @@ def verify_response_grounding(
             claims_supported=0,
             has_conflict_warning=False,
             guardrail_flags=guardrail_flags,
+            engine_mode="guardrail",
+            facts_matched=len(facts),
+            citation_domains_verified=True,
+            unsupported_claims=[],
         )
 
-    evidence_corpus = " ".join(
-        [h.document.clean_text for h in hits]
-        + [f"{f.metric_name} {f.metric_value}" for f in facts]
-    ).lower()
+    raw_corpus = " ".join(
+        [f"{h.document.title} {h.document.clean_text}" for h in hits]
+        + [f"{f.product_name} {f.metric_name} {f.metric_value} {f.conditions}" for f in facts]
+    )
+    corpus_lower = raw_corpus.lower()
+    corpus_compact = corpus_lower.replace(" ", "")
+    corpus_tokens = set(_tokenize_claim(raw_corpus))
 
     numeric_claims = NUMERIC_TOKEN_RE.findall(generated_text)
     supported_numbers = sum(
-        1 for num in numeric_claims if num.lower().replace(" ", "") in evidence_corpus.replace(" ", "")
+        1 for num in numeric_claims if num.lower().replace(" ", "") in corpus_compact
     )
 
-    claims_checked = max(1, len(numeric_claims) + min(len(hits), 2))
-    claims_supported = supported_numbers + min(len(hits), 2)
+    candidate_claims = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+|\n+", generated_text)
+        if len(s.strip()) >= 20
+        and not s.strip().startswith("Note:")
+        and not s.strip().startswith("Heads up:")
+    ]
+    unsupported_claims: list[str] = []
+    supported_claim_count = 0
+    for claim in candidate_claims:
+        c_tokens = _tokenize_claim(claim)
+        if not c_tokens:
+            supported_claim_count += 1
+            continue
+        overlap = sum(1 for t in c_tokens if t in corpus_tokens)
+        if (overlap / len(c_tokens)) >= 0.25 or claim[:32].lower() in corpus_lower:
+            supported_claim_count += 1
+        else:
+            unsupported_claims.append(claim[:120])
+
+    citation_domains_verified = all(
+        _is_approved_citation_url(h.document.canonical_url) for h in hits
+    )
+    claims_checked = max(1, len(numeric_claims) + len(candidate_claims))
+    claims_supported = supported_numbers + supported_claim_count
     matched_conflicts = find_relevant_conflicts(hits, conflicts)
 
     top_score = round(hits[0].score, 4)
-    grounded = top_score > 0.0 and (supported_numbers == len(numeric_claims))
+    grounded = (
+        top_score > 0.0
+        and supported_numbers == len(numeric_claims)
+        and citation_domains_verified
+        and len(unsupported_claims) == 0
+    )
+
+    if facts:
+        engine_mode = "structured_facts" if route == "facts" else "dual_engine"
+    else:
+        engine_mode = "hybrid_rag"
 
     conflict_details = (
         "; ".join(f"{c.metric_name} ({' vs '.join(c.values)})" for c in matched_conflicts)
@@ -104,4 +168,8 @@ def verify_response_grounding(
         has_conflict_warning=bool(matched_conflicts),
         conflict_details=conflict_details,
         guardrail_flags=guardrail_flags,
+        engine_mode=engine_mode,
+        facts_matched=len(facts),
+        citation_domains_verified=citation_domains_verified,
+        unsupported_claims=unsupported_claims,
     )

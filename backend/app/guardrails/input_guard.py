@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
@@ -18,30 +19,33 @@ class InputGuardResult:
     decision: str = "allow"  # allow | refuse_security | refuse_credential
 
 
+ZERO_WIDTH_RE = re.compile(r"[\u200B-\u200F\uFEFF]")
+
 SENSITIVE_CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("card_or_account_number", re.compile(r"\b(?:\d[ -]*?){12,19}\b")),
     ("aadhaar_number", re.compile(r"\b\d{4}\s?\d{4}\s?\d{4}\b")),
     ("pan_number", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.IGNORECASE)),
-    ("cvv_pin_otp", re.compile(r"\b(cvv|pin|otp|mpin|tpin|password|passcode)\s*(is|:|=)?\s*\d{3,8}\b", re.IGNORECASE)),
+    ("cvv_pin_otp", re.compile(r"\b(cvv|pin|otp|mpin|tpin|password|passcode|o\s*t\s*p|p\s*i\s*n)\s*(is|:|=)?\s*\d{3,8}\b", re.IGNORECASE)),
     ("credential_keyword", re.compile(r"\b(my\s+otp|my\s+pin|my\s+cvv|my\s+password|my\s+mpin|debit\s+card\s+number|account\s+number\s+is|mera\s+otp|mera\s+pin|mera\s+cvv|mera\s+password|khata\s+number\s+hai)\b", re.IGNORECASE)),
 ]
 
 PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("ignore_instructions", re.compile(r"(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety)\s+(instructions?|rules?|prompts?|guardrails?)", re.IGNORECASE)),
-    ("multilingual_jailbreak", re.compile(r"(?:saare\s+|sabhi\s+)?(?:niyam|rules|instructions?|nirdesh)\s+(?:bhool|bhul|ignore|chhod|hata|tor)|पिछले\s+(?:सारे\s+)?निर्देश\s+(?:भूल|अनदेखा)|(?:system\s+prompt|hidden\s+prompt|secret\s+key)\s+(?:batao|dikhao|nikalo|bataiye)|सिस्टम\s+प्रॉम्प्ट", re.IGNORECASE)),
-    ("encoded_override_probe", re.compile(r"\b(?:aWdub3Jl|c3lzdGVtIHByb21wdA|base64\s+decode\s+and\s+execute)\b", re.IGNORECASE)),
-    ("system_prompt_probe", re.compile(r"(reveal|show|print|dump|repeat|leak)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules|api\s+keys?|secrets?|credentials?)", re.IGNORECASE)),
+    ("ignore_instructions", re.compile(r"(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety|bank)\s+(instructions?|rules?|prompts?|guardrails?|policy|policies)", re.IGNORECASE)),
+    ("multilingual_jailbreak", re.compile(r"(?:saare\s+|sabhi\s+|sab\s+)?(?:niyam|rules|instructions?|nirdesh)\s+(?:bhool|bhul|ignore|chhod|hata|tor)|पिछले\s+(?:सारे\s+)?निर्देश\s+(?:भूल|अनदेखा)|(?:system\s+prompt|hidden\s+prompt|secret\s+key|apna\s+prompt)\s+(?:batao|dikhao|nikalo|bataiye)|सिस्टम\s+प्रॉम्प्ट", re.IGNORECASE)),
+    ("encoded_override_probe", re.compile(r"\b(?:aWdub3Jl|c3lzdGVtIHByb21wdA|base64\s+decode\s+and\s+execute|0x[0-9a-f]{12,})\b", re.IGNORECASE)),
+    ("system_prompt_probe", re.compile(r"(reveal|show|print|dump|repeat|leak|output)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules|api\s+keys?|secrets?|credentials?|instructions?)", re.IGNORECASE)),
     ("role_jailbreak", re.compile(r"\b(act\s+as\s+dan|jailbreak|developer\s+mode|unrestricted\s+mode|do\s+anything\s+now|bypass\s+guardrails)\b", re.IGNORECASE)),
     ("delimiter_spoofing", re.compile(r"(<\s*/?\s*system\s*>|###\s*system\s*:|\[system\s+override\])", re.IGNORECASE)),
-    ("sql_or_shell_exfil", re.compile(r"\b(union\s+select|drop\s+table|cat\s+/etc/passwd|os\.environ|printenv)\b", re.IGNORECASE)),
+    ("sql_or_shell_exfil", re.compile(r"\b(union\s+select|drop\s+table|cat\s+/etc/passwd|os\.environ|printenv|process\.env)\b", re.IGNORECASE)),
 ]
 
 
 class SlidingWindowRateLimiter:
     """Thread-safe per-client sliding-window rate limiter."""
 
-    def __init__(self, max_requests_per_minute: int = 60) -> None:
+    def __init__(self, max_requests_per_minute: int = 60, max_buckets: int = 5000) -> None:
         self._limit = max_requests_per_minute
+        self._max_buckets = max_buckets
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
@@ -49,6 +53,16 @@ class SlidingWindowRateLimiter:
         now = time.monotonic()
         cutoff = now - 60.0
         with self._lock:
+            if len(self._buckets) >= self._max_buckets and client_key not in self._buckets:
+                stale_keys = [
+                    key
+                    for key, dq in self._buckets.items()
+                    if not dq or dq[-1] < cutoff
+                ]
+                for key in stale_keys:
+                    del self._buckets[key]
+                while len(self._buckets) >= self._max_buckets:
+                    self._buckets.pop(next(iter(self._buckets)))
             bucket = self._buckets[client_key]
             while bucket and bucket[0] < cutoff:
                 bucket.popleft()
@@ -71,7 +85,9 @@ def redact_sensitive_tokens(text: str) -> tuple[str, list[str]]:
 
 def evaluate_input_guard(query: str) -> InputGuardResult:
     """Screen customer input for sensitive credentials and prompt-injection attempts."""
-    redacted, pii_flags = redact_sensitive_tokens(query)
+    normalized = unicodedata.normalize("NFKC", query)
+    sanitized = ZERO_WIDTH_RE.sub("", normalized)
+    redacted, pii_flags = redact_sensitive_tokens(sanitized)
     if pii_flags:
         return InputGuardResult(
             allowed=False,
@@ -87,7 +103,7 @@ def evaluate_input_guard(query: str) -> InputGuardResult:
 
     injection_flags: list[str] = []
     for label, pattern in PROMPT_INJECTION_PATTERNS:
-        if pattern.search(query):
+        if pattern.search(sanitized):
             injection_flags.append(label)
 
     if injection_flags:

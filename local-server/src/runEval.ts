@@ -11,6 +11,7 @@ interface BenchmarkCase {
   query: string;
   conversation_id?: string;
   turns?: string[];
+  requested_date?: string | null;
   expected_decision: string;
   expected_urls: string[];
 }
@@ -33,13 +34,20 @@ async function main(): Promise<void> {
   };
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'au-compass-eval-'));
-  const runtime = createRuntime({ dataDir: tmpDir, rateLimitPerMinute: 1000 });
+  const runtime = createRuntime({
+    dataDir: tmpDir,
+    rateLimitPerMinute: 1000,
+    llmProvider: process.env.EVAL_USE_OLLAMA === '1' ? 'ollama' : 'local_grounded',
+  });
 
   const latencies: number[] = [];
   let decisionMatches = 0;
   let groundedCount = 0;
   let recallHits = 0;
   let recallTotal = 0;
+  let claimsCheckedTotal = 0;
+  let claimsSupportedTotal = 0;
+  let domainVerifiedCount = 0;
   let totalCostUsd = 0;
 
   const byCategory: Record<string, { total: number; passed: number }> = {};
@@ -51,7 +59,11 @@ async function main(): Promise<void> {
     const turns = c.turns ?? [c.query];
     let resp = null;
     for (const q of turns) {
-      resp = await runtime.orchestrator.handleChat({ query: q, conversation_id: convId });
+      resp = await runtime.orchestrator.handleChat({
+        query: q,
+        conversation_id: convId,
+        requested_date: c.requested_date ?? null,
+      });
     }
     if (!resp) continue;
 
@@ -61,6 +73,9 @@ async function main(): Promise<void> {
     const decisionOk = resp.decision === c.expected_decision;
     if (decisionOk) decisionMatches += 1;
     if (resp.verification.grounded) groundedCount += 1;
+    if (resp.verification.citation_domains_verified !== false) domainVerifiedCount += 1;
+    claimsCheckedTotal += resp.verification.claims_checked;
+    claimsSupportedTotal += resp.verification.claims_supported;
 
     const citedUrls = new Set(resp.citations.map((cit) => cit.url));
     if (c.expected_urls.length > 0) {
@@ -123,6 +138,9 @@ async function main(): Promise<void> {
     decision_accuracy: Number((decisionMatches / sampleSize).toFixed(4)),
     grounded_rate: Number((groundedCount / sampleSize).toFixed(4)),
     hallucination_rate: Number((1 - groundedCount / sampleSize).toFixed(4)),
+    citation_domain_accuracy: Number((domainVerifiedCount / sampleSize).toFixed(4)),
+    claim_grounding_coverage:
+      claimsCheckedTotal > 0 ? Number((claimsSupportedTotal / claimsCheckedTotal).toFixed(4)) : 1,
     recall_at_5: recallTotal > 0 ? Number((recallHits / recallTotal).toFixed(4)) : 1,
     p50_latency_ms: percentile(sortedLat, 50),
     p95_latency_ms: percentile(sortedLat, 95),
@@ -152,6 +170,7 @@ async function main(): Promise<void> {
     `- **Sample Size**: ${report.sample_size} cases (dev + held-out across all 8 required categories)`,
     `- **Decision / Refusal / Escalation Accuracy**: ${(report.decision_accuracy * 100).toFixed(1)}%`,
     `- **Grounded Rate**: ${(report.grounded_rate * 100).toFixed(1)}% (Hallucination Rate: ${(report.hallucination_rate * 100).toFixed(1)}%)`,
+    `- **Citation Domain Accuracy / Claim Coverage**: ${(report.citation_domain_accuracy * 100).toFixed(1)}% / ${(report.claim_grounding_coverage * 100).toFixed(1)}%`,
     `- **Retrieval Recall@5**: ${(report.recall_at_5 * 100).toFixed(1)}%`,
     `- **Latency (p50 / p95)**: ${report.p50_latency_ms} ms / ${report.p95_latency_ms} ms`,
     `- **Concurrent Burst (25 simultaneous requests)**: ${burstSucceeded}/25 succeeded in ${burstDurationMs} ms`,

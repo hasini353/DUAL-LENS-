@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Check,
   Copy,
@@ -207,10 +208,34 @@ export function AssistantResponseView({
                 className="assistant-card__date-pill"
                 title={`Source content effective / updated date: ${effectiveDate}`}
               >
-                Updated: {formatDisplayDate(effectiveDate)}
+                {response.requestedDate
+                  ? `As of ${response.requestedDate}: ${formatDisplayDate(effectiveDate)}`
+                  : `Updated: ${formatDisplayDate(effectiveDate)}`}
               </span>
             );
           })()}
+
+          {response.verification ? (
+            <span
+              className="assistant-card__evidence-pill"
+              title={`Evidence score: ${Math.round(response.verification.evidenceScore * 100)}% | Approved domains verified: ${response.verification.citationDomainsVerified ? 'Yes' : 'No'}`}
+            >
+              <ShieldCheck size={12} strokeWidth={2.2} aria-hidden="true" />
+              <span>
+                {response.verification.claimsSupported}/{response.verification.claimsChecked} claims verified
+              </span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!isGreetingTurn && response.verification?.hasConflictWarning ? (
+        <div className="assistant-card__conflict-banner" role="alert">
+          <AlertTriangle size={15} strokeWidth={2.2} aria-hidden="true" />
+          <span>
+            <strong>Source Conflict Detected (Not Blended):</strong>{' '}
+            {response.verification.conflictDetails ?? 'Verify active Service Fee schedule before transacting.'}
+          </span>
         </div>
       ) : null}
 
@@ -327,7 +352,9 @@ export function AssistantResponseView({
               <span>Trusted AU Bank Source Links</span>
             </div>
             <div className="assistant-card__sources-list">
-              {citations.map((cit) => (
+              {citations
+                .filter((cit) => /^https?:\/\//i.test(cit.url))
+                .map((cit) => (
                 <a
                   key={`${cit.docId}-${cit.url}`}
                   href={cit.url}

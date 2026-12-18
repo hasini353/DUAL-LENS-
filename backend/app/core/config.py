@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     # Security & CORS
     cors_origins: str = "*"
     admin_api_token: str = "local-admin-dev-token"
+    admin_token_param_name: str = ""
+    snapshot_root_dir: str = "./sample-snapshot"
 
     @property
     def allowed_domain_list(self) -> list[str]:
