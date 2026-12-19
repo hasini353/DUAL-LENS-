@@ -107,17 +107,12 @@ function mapCitations(items: BackendCitationDTO[]): SourceCitation[] {
   }));
 }
 
-const LINK_REQUEST_PAT =
-  /\b(links?|urls?|website|site|webpage|web\s*page|portal|official\s+source|apply\s+online|where\s+(?:can\s+i|to|do\s+i)\s+(?:find|check|see|apply|open|raise|contact)|kahan\s+(?:dekhein|milega|jaayein)|link\s+do)\b|लिंक|कहाँ|वेबसाइट|पोर्टल/i;
-
 function shouldShowFallbackCitations(
-  query: string,
+  _query: string,
   decision?: 'answer' | 'clarify' | 'refuse' | 'escalate',
-  category = '',
+  _category = '',
 ): boolean {
-  if (decision === 'escalate' || decision === 'clarify') return true;
-  if (LINK_REQUEST_PAT.test(query)) return true;
-  return category.includes('Service Fees') || category.includes('Policies');
+  return decision !== 'refuse';
 }
 
 function sourceById(id: string): SourceCitation {

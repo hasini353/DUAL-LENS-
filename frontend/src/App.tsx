@@ -18,7 +18,6 @@ function isAdminRouteRequested(): boolean {
 
 export function App() {
   const [selectedLanguage, setSelectedLanguage] = useState<LanguagePreference>('AUTO');
-  const [requestedDate, setRequestedDate] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState<boolean>(isAdminRouteRequested);
   const [currentUser, setCurrentUser] = useState<AuthUserProfile | null>(
     loadActiveUser,
@@ -57,7 +56,7 @@ export function App() {
     toggleArchiveConversation,
   } = useConversations(
     selectedLanguage,
-    requestedDate,
+    null,
     currentUser?.email ?? 'guest',
   );
 
@@ -68,11 +67,9 @@ export function App() {
         activeConversationId={activeConversationId}
         samplesHidden={samplesHidden}
         selectedLanguage={selectedLanguage}
-        requestedDate={requestedDate}
         currentUser={currentUser}
         onUserChange={setCurrentUser}
         onSelectLanguage={setSelectedLanguage}
-        onSelectRequestedDate={setRequestedDate}
         onSelectConversation={selectConversation}
         onNewChat={startNewChat}
         onClearSamples={clearSamples}

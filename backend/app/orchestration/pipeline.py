@@ -50,23 +50,12 @@ _LINK_REQUEST_PAT = re.compile(
 
 
 def _should_display_citations(
-    query: str,
+    _query: str,
     decision: str,
-    category: str,
+    _category: str,
     has_conflict: bool,
 ) -> bool:
-    if decision in ("escalate", "clarify") or has_conflict:
-        return True
-    if _LINK_REQUEST_PAT.search(query):
-        return True
-    if decision == "answer" and (
-        "Service Fees" in category
-        or "Service fees" in category
-        or "Policies" in category
-        or "Notice Board" in category
-    ):
-        return True
-    return False
+    return decision in ("answer", "escalate", "clarify") or has_conflict
 
 
 class CompassOrchestrator:
@@ -334,6 +323,8 @@ class CompassOrchestrator:
             facts=facts,
             conflicts=conflicts,
             guardrail_flags=[],
+            route=plan.route,
+            query_text=plan.resolved_query,
         )
 
         llm_res = await self._llm.generate(
@@ -356,6 +347,7 @@ class CompassOrchestrator:
             conflicts=conflicts,
             guardrail_flags=output_flags,
             route=plan.route,
+            query_text=plan.resolved_query,
         )
 
         if not safe_ok:

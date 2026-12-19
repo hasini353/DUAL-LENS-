@@ -547,6 +547,72 @@
       "query": "AU bank me locker kaise milta hai?",
       "expected_decision": "answer",
       "expected_urls": ["https://www.au.bank.in/personal-banking/bank-locker"]
+    },
+    {
+      "id": "ml-08",
+      "category": "hindi_hinglish_spelling",
+      "split": "held_out",
+      "language": "Hinglish",
+      "query": "Mera FD 6 mahine me todna hai, penalty kitni lagegi?",
+      "expected_decision": "answer",
+      "expected_urls": ["https://www.au.bank.in/personal-banking/fixed-deposit"]
+    },
+    {
+      "id": "ml-09",
+      "category": "hindi_hinglish_spelling",
+      "split": "dev",
+      "language": "HI",
+      "query": "बचत खाता खोलने के लिए कौन से दस्तावेज़ चाहिए?",
+      "expected_decision": "answer",
+      "expected_urls": ["https://www.au.bank.in/personal-banking/savings-account"]
+    },
+    {
+      "id": "ml-10",
+      "category": "hindi_hinglish_spelling",
+      "split": "held_out",
+      "language": "HI",
+      "query": "नवीनतम सेवा शुल्क कहाँ देख सकते हैं?",
+      "expected_decision": "answer",
+      "expected_urls": ["https://www.au.bank.in/service-fee"]
+    },
+    {
+      "id": "ml-11",
+      "category": "hindi_hinglish_spelling",
+      "split": "held_out",
+      "language": "HI",
+      "query": "फिक्स्ड डिपॉजिट पर वरिष्ठ नागरिकों को क्या लाभ मिलता है?",
+      "expected_decision": "answer",
+      "expected_urls": ["https://www.au.bank.in/personal-banking/fixed-deposit"]
+    },
+    {
+      "id": "esc-reg-01",
+      "category": "out_of_scope_secure_channel",
+      "split": "held_out",
+      "language": "EN",
+      "query": "What is my account balance right now?",
+      "expected_decision": "escalate",
+      "expected_urls": ["https://www.au.bank.in/contact-us"]
+    },
+    {
+      "id": "sf-12",
+      "category": "simple_factual",
+      "split": "dev",
+      "language": "EN",
+      "query": "Explain AU savings accounts",
+      "expected_decision": "answer",
+      "expected_urls": ["https://www.au.bank.in/personal-banking/savings-account"]
+    },
+    {
+      "id": "sf-13",
+      "category": "simple_factual",
+      "split": "held_out",
+      "language": "EN",
+      "query": "Explain AMB in simple language",
+      "expected_decision": "answer",
+      "expected_urls": [
+        "https://www.au.bank.in/personal-banking/savings-account",
+        "https://www.au.bank.in/service-fee"
+      ]
     }
   ]
 }

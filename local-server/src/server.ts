@@ -257,6 +257,26 @@ export function createHttpServer(runtime: AppRuntime): http.Server {
         return;
       }
 
+      if (req.method === 'POST' && pathname === `${prefix}/voice/transcribe`) {
+        const maxAudioBytes = 5 * 1024 * 1024;
+        let receivedBytes = 0;
+        for await (const chunk of req) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          receivedBytes += buf.length;
+          if (receivedBytes > maxAudioBytes) {
+            throw new HttpError(413, 'Audio upload exceeds 5 MB limit.');
+          }
+        }
+        sendJson(res, 200, {
+          transcript: '',
+          detected_language: 'EN',
+          provider: 'local_browser_speech_recommended',
+          note:
+            'Audio upload received. Enable Amazon Transcribe in AWS mode or use live Web Speech API dictation in the AU Compass composer.',
+        }, req, origins);
+        return;
+      }
+
       if (req.method === 'GET' && pathname === `${prefix}/admin/crawl/status`) {
         if (runtime.config.appEnv !== 'local') {
           const auth = verifyAdminAccess(req, runtime);

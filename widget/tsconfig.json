@@ -6,9 +6,9 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "declaration": true,
+    "emitDeclarationOnly": true,
     "declarationDir": "./dist",
-    "skipLibCheck": true,
-    "noEmit": true
+    "skipLibCheck": true
   },
   "include": ["src"]
 }

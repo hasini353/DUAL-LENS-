@@ -10,8 +10,33 @@ const STOP_WORDS = new Set([
   'have', 'query', 'question', 'questions', 'help', 'ask', 'info', 'information',
   'details', 'need', 'want', 'know', 'looking', 'something',
   'mean', 'means', 'meaning', 'simple', 'plain', 'language', 'words', 'banking',
+  'mera', 'meri', 'mere', 'mahine', 'mahina', 'mein', 'hai', 'hain', 'kya', 'kaise',
+  'kitna', 'kitni', 'lagega', 'lagegi', 'lagta', 'lagti', 'hoga', 'hogi', 'karna',
+  'kare', 'chahiye', 'milega', 'milegi', 'batao', 'bataye', 'bataiye', 'liye', 'ke',
+  'ka', 'ki', 'ko', 'se', 'par', 'aur', 'nahi', 'iska', 'iski', 'iske', 'uska',
+  'uski', 'uske', 'isme', 'agar', 'toh', 'bhi', 'kahan', 'kaunsa', 'kaunsi',
   'और', 'के', 'की', 'का', 'को', 'में', 'से', 'पर', 'क्या', 'हैं', 'है', 'कौन', 'लिए', 'नियम',
 ]);
+
+const SINGULAR_NORMALIZE: Record<string, string> = {
+  accounts: 'account',
+  cards: 'card',
+  loans: 'loan',
+  deposits: 'deposit',
+  rates: 'rate',
+  variants: 'variant',
+  limits: 'limit',
+  rules: 'rule',
+  terms: 'term',
+  branches: 'branch',
+  lockers: 'locker',
+  payments: 'payment',
+  transfers: 'transfer',
+  services: 'service',
+  schemes: 'scheme',
+  subsidies: 'subsidy',
+  faqs: 'faq',
+};
 
 const QUERY_EXPANSIONS: Record<string, string[]> = {
   khata: ['account', 'savings'],
@@ -57,6 +82,20 @@ const QUERY_EXPANSIONS: Record<string, string[]> = {
   बैलेंस: ['balance', 'amb', 'aqb'],
   ब्याज: ['interest', 'fd'],
   मदद: ['support', 'escalation'],
+  फिक्स्ड: ['fixed', 'deposit', 'fd'],
+  डिपॉजिट: ['deposit', 'fd'],
+  सावधि: ['fixed', 'deposit', 'fd'],
+  वरिष्ठ: ['senior', 'citizen'],
+  नागरिकों: ['senior', 'citizen'],
+  नागरिक: ['senior', 'citizen'],
+  लाभ: ['benefit'],
+  ऋण: ['loan'],
+  लोन: ['loan'],
+  क्रेडिट: ['credit', 'card'],
+  डेबिट: ['debit', 'card'],
+  लॉकर: ['locker'],
+  शिकायत: ['complaint', 'grievance'],
+  जुर्माना: ['penalty', 'charge'],
 };
 
 export function tokenize(text: string): string[] {
@@ -65,8 +104,12 @@ export function tokenize(text: string): string[] {
   const tokens: string[] = [];
   for (const word of raw) {
     if (STOP_WORDS.has(word)) continue;
-    tokens.push(word);
-    if (QUERY_EXPANSIONS[word]) {
+    const norm = SINGULAR_NORMALIZE[word] ?? word;
+    tokens.push(norm);
+    if (norm !== word) tokens.push(word);
+    if (QUERY_EXPANSIONS[norm]) {
+      tokens.push(...QUERY_EXPANSIONS[norm]);
+    } else if (QUERY_EXPANSIONS[word]) {
       tokens.push(...QUERY_EXPANSIONS[word]);
     }
   }
@@ -137,7 +180,9 @@ export class HybridRetriever {
     const df = new Map<string, number>();
 
     for (const doc of this.docs) {
-      const searchable = `${doc.title} ${doc.category} ${doc.product_tags.join(' ')} ${doc.clean_text}`;
+      const tagsText = doc.product_tags.join(' ').replaceAll('_', ' ');
+      // Weight title and product tags higher than casual body mentions
+      const searchable = `${doc.title} ${doc.title} ${doc.title} ${tagsText} ${tagsText} ${tagsText} ${doc.category} ${doc.category} ${doc.clean_text}`;
       const toks = tokenize(searchable);
       this.docTokens.push(toks);
 
@@ -149,7 +194,7 @@ export class HybridRetriever {
       for (const unique of tf.keys()) {
         df.set(unique, (df.get(unique) ?? 0) + 1);
       }
-      this.docNgrams.push(charNgrams(searchable));
+      this.docNgrams.push(charNgrams(`${doc.title} ${tagsText} ${doc.category} ${doc.clean_text}`));
     }
 
     const totalDocs = this.docs.length;
@@ -292,7 +337,12 @@ export class HybridRetriever {
     const maxVec = Math.max(...vec, 0) || 1;
 
     const rawQueryTerms = Array.from(
-      new Set(baseRawTerms.map((w) => fuzzyMap.get(w) ?? w)),
+      new Set(
+        baseRawTerms.map((w) => {
+          const fixed = fuzzyMap.get(w) ?? w;
+          return SINGULAR_NORMALIZE[fixed] ?? fixed;
+        }),
+      ),
     );
 
     const unseenDomainTerms = rawQueryTerms.filter(

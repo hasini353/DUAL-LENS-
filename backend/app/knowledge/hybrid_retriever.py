@@ -19,8 +19,33 @@ STOP_WORDS = frozenset({
     "have", "query", "question", "questions", "help", "ask", "info", "information",
     "details", "need", "want", "know", "looking", "something",
     "mean", "means", "meaning", "simple", "plain", "language", "words", "banking",
+    "mera", "meri", "mere", "mahine", "mahina", "mein", "hai", "hain", "kya", "kaise",
+    "kitna", "kitni", "lagega", "lagegi", "lagta", "lagti", "hoga", "hogi", "karna",
+    "kare", "chahiye", "milega", "milegi", "batao", "bataye", "bataiye", "liye", "ke",
+    "ka", "ki", "ko", "se", "par", "aur", "nahi", "iska", "iski", "iske", "uska",
+    "uski", "uske", "isme", "agar", "toh", "bhi", "kahan", "kaunsa", "kaunsi",
     "और", "के", "की", "का", "को", "में", "से", "पर", "क्या", "हैं", "है", "कौन", "लिए", "नियम",
 })
+
+SINGULAR_NORMALIZE: dict[str, str] = {
+    "accounts": "account",
+    "cards": "card",
+    "loans": "loan",
+    "deposits": "deposit",
+    "rates": "rate",
+    "variants": "variant",
+    "limits": "limit",
+    "rules": "rule",
+    "terms": "term",
+    "branches": "branch",
+    "lockers": "locker",
+    "payments": "payment",
+    "transfers": "transfer",
+    "services": "service",
+    "schemes": "scheme",
+    "subsidies": "subsidy",
+    "faqs": "faq",
+}
 
 # Hinglish / typo / banking synonym normalization for cross-lingual retrieval
 QUERY_EXPANSIONS: dict[str, list[str]] = {
@@ -67,6 +92,20 @@ QUERY_EXPANSIONS: dict[str, list[str]] = {
     "बैलेंस": ["balance", "amb", "aqb"],
     "ब्याज": ["interest", "fd"],
     "मदद": ["support", "escalation"],
+    "फिक्स्ड": ["fixed", "deposit", "fd"],
+    "डिपॉजिट": ["deposit", "fd"],
+    "सावधि": ["fixed", "deposit", "fd"],
+    "वरिष्ठ": ["senior", "citizen"],
+    "नागरिकों": ["senior", "citizen"],
+    "नागरिक": ["senior", "citizen"],
+    "लाभ": ["benefit"],
+    "ऋण": ["loan"],
+    "लोन": ["loan"],
+    "क्रेडिट": ["credit", "card"],
+    "डेबिट": ["debit", "card"],
+    "लॉकर": ["locker"],
+    "शिकायत": ["complaint", "grievance"],
+    "जुर्माना": ["penalty", "charge"],
 }
 
 
@@ -77,8 +116,13 @@ def tokenize(text: str) -> list[str]:
     for word in raw:
         if word in STOP_WORDS:
             continue
-        tokens.append(word)
-        if word in QUERY_EXPANSIONS:
+        norm = SINGULAR_NORMALIZE.get(word, word)
+        tokens.append(norm)
+        if norm != word:
+            tokens.append(word)
+        if norm in QUERY_EXPANSIONS:
+            tokens.extend(QUERY_EXPANSIONS[norm])
+        elif word in QUERY_EXPANSIONS:
             tokens.extend(QUERY_EXPANSIONS[word])
     return tokens
 
@@ -140,14 +184,21 @@ class HybridRetriever:
         df: Counter[str] = Counter()
 
         for doc in self._docs:
-            searchable = f"{doc.title} {doc.category} {' '.join(doc.product_tags)} {doc.clean_text}"
+            tags_text = " ".join(doc.product_tags).replace("_", " ")
+            searchable = (
+                f"{doc.title} {doc.title} {doc.title} "
+                f"{tags_text} {tags_text} {tags_text} "
+                f"{doc.category} {doc.category} {doc.clean_text}"
+            )
             toks = tokenize(searchable)
             self._doc_tokens.append(toks)
             tf = Counter(toks)
             self._doc_tf.append(tf)
             for unique_tok in tf.keys():
                 df[unique_tok] += 1
-            self._doc_ngrams.append(_char_ngrams(searchable))
+            self._doc_ngrams.append(
+                _char_ngrams(f"{doc.title} {tags_text} {doc.category} {doc.clean_text}")
+            )
 
         total_docs = len(self._docs)
         self._avgdl = (
@@ -271,7 +322,12 @@ class HybridRetriever:
         max_bm25 = max(bm25) if max(bm25) > 0 else 1.0
         max_vec = max(vec) if max(vec) > 0 else 1.0
 
-        raw_query_terms = list(dict.fromkeys(fuzzy_map.get(w, w) for w in base_raw_terms))
+        raw_query_terms = list(
+            dict.fromkeys(
+                SINGULAR_NORMALIZE.get(fuzzy_map.get(w, w), fuzzy_map.get(w, w))
+                for w in base_raw_terms
+            )
+        )
         unseen_domain_terms = [
             t
             for t in raw_query_terms

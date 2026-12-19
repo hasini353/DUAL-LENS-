@@ -5,6 +5,28 @@ export interface BankingInfoCardProps {
   card: BankingInfoCardData;
 }
 
+const URL_SPLIT_RE = /(https?:\/\/[^\s)]+)/gi;
+
+function renderValueWithLinks(value: string) {
+  const parts = value.split(URL_SPLIT_RE);
+  if (parts.length === 1) return value;
+  return parts.map((part, idx) =>
+    /^https?:\/\//i.test(part) ? (
+      <a
+        key={`${part}-${idx}`}
+        href={part}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="banking-card__link"
+      >
+        {part}
+      </a>
+    ) : (
+      part
+    ),
+  );
+}
+
 export function BankingInfoCard({ card }: BankingInfoCardProps) {
   return (
     <article className="banking-card">
@@ -21,7 +43,9 @@ export function BankingInfoCard({ card }: BankingInfoCardProps) {
           {card.highlights.map((item) => (
             <div key={item.label} className="banking-card__row">
               <dt className="banking-card__label">{item.label}</dt>
-              <dd className="banking-card__value">{item.value}</dd>
+              <dd className="banking-card__value">
+                {renderValueWithLinks(item.value)}
+              </dd>
             </div>
           ))}
         </dl>

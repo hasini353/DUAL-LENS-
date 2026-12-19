@@ -63,16 +63,42 @@ def build_citations(hits: list[RetrievalHit]) -> list[SourceCitation]:
     return citations
 
 
+_CONFLICT_GENERIC_TOKENS = frozenset({
+    "fee", "fees", "charge", "charges", "notice", "alignment", "annual", "service",
+    "official", "current", "card", "cards", "account", "accounts",
+})
+
+
 def find_relevant_conflicts(
     hits: list[RetrievalHit],
     conflicts: list[ConflictRecord],
+    query_text: str = "",
 ) -> list[ConflictRecord]:
+    if not hits:
+        return []
     hit_urls = {h.document.canonical_url for h in hits}
+    match_tokens = {
+        t
+        for t in _tokenize_claim(f"{query_text} {hits[0].document.title}")
+        if t not in _CONFLICT_GENERIC_TOKENS
+    }
     matched: list[ConflictRecord] = []
     for conflict in conflicts:
-        if conflict.resolution_status == "UNRESOLVED" and (
-            hit_urls & set(conflict.source_urls)
-        ):
+        if conflict.resolution_status != "UNRESOLVED":
+            continue
+        if not (hit_urls & set(conflict.source_urls)):
+            continue
+        metric_tokens = [
+            t
+            for t in _tokenize_claim(
+                f"{conflict.product_slug.replace('-', ' ')} {conflict.metric_name}"
+            )
+            if t not in _CONFLICT_GENERIC_TOKENS
+        ]
+        if not metric_tokens:
+            if hits[0].document.canonical_url in conflict.source_urls:
+                matched.append(conflict)
+        elif any(t in match_tokens for t in metric_tokens):
             matched.append(conflict)
     return matched
 
@@ -85,6 +111,7 @@ def verify_response_grounding(
     conflicts: list[ConflictRecord],
     guardrail_flags: list[str],
     route: QueryRoute = "rag",
+    query_text: str = "",
 ) -> VerificationSummary:
     """Verify every numeric figure, sentence claim, and citation host against retrieved evidence."""
     if not hits:
@@ -139,7 +166,7 @@ def verify_response_grounding(
     )
     claims_checked = max(1, len(numeric_claims) + len(candidate_claims))
     claims_supported = supported_numbers + supported_claim_count
-    matched_conflicts = find_relevant_conflicts(hits, conflicts)
+    matched_conflicts = find_relevant_conflicts(hits, conflicts, query_text=query_text)
 
     top_score = round(hits[0].score, 4)
     grounded = (

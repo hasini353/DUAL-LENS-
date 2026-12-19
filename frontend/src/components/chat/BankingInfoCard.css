@@ -61,4 +61,15 @@
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-primary);
+  word-break: break-word;
+}
+
+.banking-card__link {
+  color: var(--action-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.banking-card__link:hover {
+  opacity: 0.85;
 }

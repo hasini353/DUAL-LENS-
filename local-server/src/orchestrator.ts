@@ -42,24 +42,17 @@ const LINK_REQUEST_PAT =
   /\b(links?|urls?|website|site|webpage|web\s*page|portal|official\s+source|apply\s+online|where\s+(?:can\s+i|to|do\s+i)\s+(?:find|check|see|apply|open|raise|contact)|kahan\s+(?:dekhein|milega|jaayein)|link\s+do)\b|लिंक|कहाँ|वेबसाइट|पोर्टल/i;
 
 function shouldDisplayCitations(
-  query: string,
+  _query: string,
   decision: ChatResponse['decision'],
-  category: string,
+  _category: string,
   hasConflict: boolean,
 ): boolean {
-  if (decision === 'escalate' || decision === 'clarify' || hasConflict) {
-    return true;
-  }
-  if (LINK_REQUEST_PAT.test(query)) {
-    return true;
-  }
-  if (
-    decision === 'answer' &&
-    (category === 'Service fees & charges' || category === 'Policies & disclosures')
-  ) {
-    return true;
-  }
-  return false;
+  return (
+    decision === 'answer' ||
+    decision === 'escalate' ||
+    decision === 'clarify' ||
+    hasConflict
+  );
 }
 
 const NUMERIC_TOKEN_RE = /(?:₹\s?\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?%)/g;
@@ -201,18 +194,42 @@ function extractReadableSummary(cleanText: string, lang: SupportedLanguage): {
   primaryText: string;
   extraSentences: string[];
 } {
+  const hiOnlyMarker = 'Hindi (HI):';
   const marker = 'Hindi / Hinglish summary:';
+  const hiOnlyIdx = cleanText.indexOf(hiOnlyMarker);
   const markerIdx = cleanText.indexOf(marker);
-  const englishPart = (markerIdx >= 0 ? cleanText.slice(0, markerIdx) : cleanText).trim();
+  const enCut =
+    hiOnlyIdx >= 0 && markerIdx >= 0
+      ? Math.min(hiOnlyIdx, markerIdx)
+      : hiOnlyIdx >= 0
+        ? hiOnlyIdx
+        : markerIdx;
+  const englishPart = (enCut >= 0 ? cleanText.slice(0, enCut) : cleanText).trim();
+  const hiOnlyPart =
+    hiOnlyIdx >= 0
+      ? cleanText
+          .slice(
+            hiOnlyIdx + hiOnlyMarker.length,
+            markerIdx > hiOnlyIdx ? markerIdx : cleanText.length,
+          )
+          .trim()
+      : '';
   const hindiPart = markerIdx >= 0 ? cleanText.slice(markerIdx + marker.length).trim() : '';
 
   const splitSentences = (src: string) =>
     src
-      .split(/(?<=[.!?])\s+/)
+      .split(/(?<=[.!?।])\s+/)
       .map((s) => simplifySentence(s))
       .filter((s) => s.length > 12);
 
   const enSentences = splitSentences(englishPart);
+  if (lang === 'HI' && hiOnlyPart) {
+    const hiSentences = splitSentences(hiOnlyPart);
+    return {
+      primaryText: hiSentences[0] ?? hiOnlyPart,
+      extraSentences: enSentences.slice(0, 1),
+    };
+  }
   if ((lang === 'HI' || lang === 'Hinglish') && hindiPart) {
     const hiSentences = splitSentences(hindiPart);
     return {
@@ -251,29 +268,49 @@ function languageIntro(
   return `${advicePrefix}${primarySummary}`;
 }
 
-function defaultFollowUps(lang: SupportedLanguage, category: string): string[] {
+function defaultFollowUps(lang: SupportedLanguage, category: string, currentQuery = ''): string[] {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, ' ').trim();
+  const cur = norm(currentQuery);
+  const isDuplicate = (candidate: string) => {
+    const cand = norm(candidate);
+    if (!cur || !cand) return false;
+    if (cand === cur || cand.includes(cur) || cur.includes(cand)) return true;
+    const curWords = new Set(cur.split(' ').filter((w) => w.length > 2));
+    const candWords = cand.split(' ').filter((w) => w.length > 2);
+    if (candWords.length === 0 || curWords.size === 0) return false;
+    const overlap = candWords.filter((w) => curWords.has(w)).length;
+    return overlap / Math.min(curWords.size, candWords.length) >= 0.75;
+  };
+
+  let pool: string[];
   if (lang === 'HI') {
-    return [
+    pool = [
       'इसके लिए कौन से दस्तावेज़ (KYC) आवश्यक हैं?',
       'नवीनतम सेवा शुल्क (Schedule of Charges) कहाँ देखें?',
+      'फिक्स्ड डिपॉजिट समय से पहले निकालने के नियम क्या हैं?',
     ];
-  }
-  if (lang === 'Hinglish') {
-    return [
+  } else if (lang === 'Hinglish') {
+    pool = [
       'Iske liye kaun-kaun se KYC documents chahiye?',
       'Latest service charges aur minimum balance rules kya hain?',
+      'AU Bank ke credit cards me kya difference hai?',
     ];
-  }
-  if (category.includes('Service')) {
-    return [
+  } else if (category.includes('Service')) {
+    pool = [
       'What are the savings account minimum balance requirements?',
       'What documents are required to open an AU savings account?',
+      'What are NEFT, RTGS and IMPS transaction limits?',
+    ];
+  } else {
+    pool = [
+      'Compare AU Zenith+ and AU LIT credit cards',
+      'Where can I find the latest Schedule of Charges?',
+      'What documents are required to open an AU savings account?',
+      'What are NEFT, RTGS and IMPS transaction limits?',
     ];
   }
-  return [
-    'Compare AU Zenith+ and AU LIT credit cards',
-    'Where can I find the latest Schedule of Charges?',
-  ];
+
+  return pool.filter((q) => !isDuplicate(q)).slice(0, 2);
 }
 
 function parseMarkdownToBlocks(markdown: string): AssistantSectionBlock[] {
@@ -562,6 +599,7 @@ export class LocalCompassOrchestrator {
     facts: StructuredFact[],
     guardFlags: string[],
     route: QueryRoute = 'rag',
+    queryText = '',
   ): VerificationSummary {
     if (hits.length === 0) {
       return {
@@ -624,13 +662,29 @@ export class LocalCompassOrchestrator {
     const citationDomainsVerified = hits.every((h) =>
       isApprovedCitationHost(h.document.canonical_url),
     );
+    const genericConflictTokens = new Set([
+      'fee', 'fees', 'charge', 'charges', 'notice', 'alignment', 'annual', 'service', 'official', 'current', 'card', 'cards', 'account', 'accounts',
+    ]);
+    const conflictMatchTokens = new Set(
+      tokenizeClaimForGrounding(`${queryText} ${hits[0].document.title}`).filter(
+        (t) => !genericConflictTokens.has(t),
+      ),
+    );
     const matchedConflicts = this.store
       .listConflicts()
-      .filter(
-        (c) =>
-          c.resolution_status === 'UNRESOLVED' &&
-          c.source_urls.some((u) => hitUrls.has(u)),
-      );
+      .filter((c) => {
+        if (c.resolution_status !== 'UNRESOLVED') return false;
+        if (!c.source_urls.some((u) => hitUrls.has(u))) return false;
+        const metricTokens = Array.from(
+          new Set(
+            tokenizeClaimForGrounding(
+              `${c.product_slug.replaceAll('-', ' ')} ${c.metric_name}`,
+            ).filter((t) => !genericConflictTokens.has(t)),
+          ),
+        );
+        if (metricTokens.length === 0) return c.source_urls.includes(hits[0].document.canonical_url);
+        return metricTokens.some((t) => conflictMatchTokens.has(t));
+      });
 
     const claimsChecked = Math.max(1, nums.length + candidateClaims.length);
     const claimsSupported = supportedNums + supportedClaimCount;
@@ -1037,7 +1091,7 @@ export class LocalCompassOrchestrator {
     }
 
     const topDoc = hits[0].document;
-    const preCheck = this.verifyGrounding('', hits, facts, []);
+    const preCheck = this.verifyGrounding('', hits, facts, [], plan.route, plan.resolvedQuery);
     const ollamaResult = await this.tryGenerateWithOllama(
       guard.redactedQuery,
       responseLang,
@@ -1181,6 +1235,7 @@ export class LocalCompassOrchestrator {
       facts,
       safeOut.flags,
       plan.route,
+      plan.resolvedQuery,
     );
     const citations = this.buildCitations(hits.slice(0, 3));
 
@@ -1245,7 +1300,7 @@ export class LocalCompassOrchestrator {
         topDoc.category,
         verification.has_conflict_warning,
       ),
-      follow_up_questions: defaultFollowUps(responseLang, topDoc.category),
+      follow_up_questions: defaultFollowUps(responseLang, topDoc.category, guard.redactedQuery),
       verification,
       latency_ms: latencyMs,
       estimated_cost_usd: costUsd,

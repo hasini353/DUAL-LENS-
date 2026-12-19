@@ -160,14 +160,15 @@ python eval/run_benchmark.py
 
 ## 6. Measured Evaluation Results (`eval/results/latest_report.md`)
 
-Executed locally (`local_zero_cloud_credit`) on the 26-case pilot dataset across all 8 required challenge categories:
+Executed locally (`local_zero_cloud_credit`) on the **63-case** dataset across all 8 required challenge categories:
 
-- **Decision / Refusal / Escalation Accuracy:** `100.0%` (`26 / 26`)
+- **Decision / Refusal / Escalation Accuracy:** `100.0%` (`63 / 63`)
 - **Grounded Rate / Hallucination Rate:** `100.0%` grounded / `0.0%` hallucination
-- **Retrieval Recall@5:** `100.0%`
-- **Latency (p50 / p95):** `2.45 ms` / `5.58 ms`
-- **Concurrent Burst Test:** `25 / 25` simultaneous requests succeeded in `23.55 ms`
-- **Estimated Cost / Interaction (local mode):** `$0.000004`
+- **Citation Domain Accuracy / Claim Coverage / Recall@5:** `100.0%`
+- **Language Breakdown:** `EN 49/49` · `Hinglish 8/8` · `HI 6/6`
+- **Latency (p50 / p95):** `7.28 ms` / `11.15 ms`
+- **Concurrent Burst Test:** `25 / 25` simultaneous requests succeeded in `83.2 ms`
+- **Estimated Cost / Interaction (local mode):** `$0.000005`
 
 ---
 

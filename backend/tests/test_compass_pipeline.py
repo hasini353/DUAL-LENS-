@@ -250,7 +250,7 @@ async def test_greeting_updated_date_and_topic_switch(tmp_path: Path) -> None:
     )
     assert insta.decision == "refuse"
 
-    assert first.show_citations is False
+    assert first.show_citations is True
     with_link = await container.orchestrator.handle_chat(
         ChatRequest(
             query="Give me the official link to open an AU savings account",

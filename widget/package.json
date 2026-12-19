@@ -14,7 +14,7 @@
     }
   },
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "vite build && tsc",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

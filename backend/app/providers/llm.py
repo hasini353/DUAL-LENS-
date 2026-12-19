@@ -149,15 +149,27 @@ def _extract_relevant_terms(text: str, language: SupportedLanguage) -> list[str]
 
 
 def _extract_readable_summary(clean_text: str, language: SupportedLanguage) -> tuple[str, list[str]]:
+    hi_marker = "Hindi (HI):"
     marker = "Hindi / Hinglish summary:"
+    hi_idx = clean_text.find(hi_marker)
     idx = clean_text.find(marker)
-    english_part = (clean_text[:idx] if idx >= 0 else clean_text).strip()
+    cuts = [i for i in (hi_idx, idx) if i >= 0]
+    en_cut = min(cuts) if cuts else -1
+    english_part = (clean_text[:en_cut] if en_cut >= 0 else clean_text).strip()
+    hi_only_part = (
+        clean_text[hi_idx + len(hi_marker) : (idx if idx > hi_idx else len(clean_text))].strip()
+        if hi_idx >= 0
+        else ""
+    )
     hindi_part = clean_text[idx + len(marker) :].strip() if idx >= 0 else ""
 
     def _split(src: str) -> list[str]:
-        return [_simplify_sentence(s) for s in re.split(r"(?<=[.!?])\s+", src) if len(s.strip()) > 12]
+        return [_simplify_sentence(s) for s in re.split(r"(?<=[.!?।])\s+", src) if len(s.strip()) > 12]
 
     en_sentences = _split(english_part)
+    if language == "HI" and hi_only_part:
+        hi_sentences = _split(hi_only_part)
+        return (hi_sentences[0] if hi_sentences else hi_only_part), en_sentences[:1]
     if language in ("HI", "Hinglish") and hindi_part:
         hi_sentences = _split(hindi_part)
         return (hi_sentences[0] if hi_sentences else hindi_part), en_sentences[:1]
@@ -233,31 +245,60 @@ def _language_intro(
     return f"{prefix}{primary_summary}"
 
 
-def _default_follow_ups(language: SupportedLanguage, category: str) -> list[str]:
+def _default_follow_ups(
+    language: SupportedLanguage,
+    category: str,
+    current_query: str = "",
+) -> list[str]:
+    def _norm(s: str) -> str:
+        return re.sub(r"[^a-z0-9\u0900-\u097f]+", " ", s.lower()).strip()
+
+    cur = _norm(current_query)
+    cur_words = {w for w in cur.split() if len(w) > 2}
+
+    def _is_dup(candidate: str) -> bool:
+        cand = _norm(candidate)
+        if not cur or not cand:
+            return False
+        if cand == cur or cand in cur or cur in cand:
+            return True
+        cand_words = [w for w in cand.split() if len(w) > 2]
+        if not cand_words or not cur_words:
+            return False
+        overlap = sum(1 for w in cand_words if w in cur_words)
+        return (overlap / min(len(cur_words), len(cand_words))) >= 0.75
+
     if language == "HI":
-        return [
+        pool = [
             "इसके लिए कौन से दस्तावेज़ (KYC) आवश्यक हैं?",
             "नवीनतम सेवा शुल्क (Schedule of Charges) कहाँ देखें?",
+            "फिक्स्ड डिपॉजिट समय से पहले निकालने के नियम क्या हैं?",
         ]
-    if language == "Hinglish":
-        return [
+    elif language == "Hinglish":
+        pool = [
             "Iske liye kaun-kaun se KYC documents chahiye?",
             "Latest service charges aur minimum balance rules kya hain?",
+            "AU Bank ke credit cards me kya difference hai?",
         ]
-    if "Credit Card" in category:
-        return [
+    elif "Credit Card" in category:
+        pool = [
             "Compare AU Zenith+ and AU LIT credit cards",
             "Where can I verify the official Credit Card MITC charges?",
+            "What documents are required to open an AU savings account?",
         ]
-    if "Service Fees" in category:
-        return [
+    elif "Service Fees" in category:
+        pool = [
             "What are the savings account minimum balance requirements?",
             "What are NEFT, RTGS and IMPS transaction limits?",
+            "What documents are required to open an AU savings account?",
         ]
-    return [
-        "What documents are required to open an AU savings account?",
-        "Where can I find the latest Schedule of Charges?",
-    ]
+    else:
+        pool = [
+            "What documents are required to open an AU savings account?",
+            "Where can I find the latest Schedule of Charges?",
+            "Compare AU Zenith+ and AU LIT credit cards",
+        ]
+    return [q for q in pool if not _is_dup(q)][:2]
 
 
 class LocalGroundedLLMProvider:
@@ -509,7 +550,7 @@ class BedrockLLMProvider:
 
             return LLMGenerationResult(
                 blocks=_parse_markdown_to_blocks(output_text),
-                follow_up_questions=_default_follow_ups(language, hits[0].document.category),
+                follow_up_questions=_default_follow_ups(language, hits[0].document.category, query),
                 plain_text=output_text,
                 input_tokens=in_tok,
                 output_tokens=out_tok,
@@ -617,7 +658,7 @@ class OpenAICompatibleLLMProvider:
                 usage = data.get("usage", {})
                 return LLMGenerationResult(
                     blocks=_parse_markdown_to_blocks(text),
-                    follow_up_questions=_default_follow_ups(language, hits[0].document.category),
+                    follow_up_questions=_default_follow_ups(language, hits[0].document.category, query),
                     plain_text=text,
                     input_tokens=int(usage.get("prompt_tokens", 0)),
                     output_tokens=int(usage.get("completion_tokens", 0)),

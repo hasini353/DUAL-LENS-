@@ -310,6 +310,7 @@ def build_seed_documents() -> list[CanonicalDocument]:
                 "permitted on callable FDs (excluding 5-year Tax-Saver lock-in FDs and non-callable FDs); on early "
                 "closure, interest is recomputed at the lower of the contracted rate or the rate applicable for the "
                 "actual run period on the booking date, subject to applicable premature withdrawal penalty rules. "
+                "Hindi (HI): एयू स्मॉल फाइनेंस बैंक की फिक्स्ड डिपॉजिट (FD) में लचीली अवधि, मासिक/तिमाही/संचयी ब्याज भुगतान विकल्प और निवासी वरिष्ठ नागरिकों (senior citizens) के लिए प्राथमिकता वाली उच्च ब्याज दरें मिलती हैं। "
                 "Hindi / Hinglish summary: FD samay se pehle todne (premature withdrawal) par actual run tenure ka "
                 "rate lagu hota hai aur applicable penalty kat sakti hai; Tax Saver aur non-callable FD lock-in me rehte hain."
             ),

@@ -9,11 +9,9 @@ export interface AppShellProps {
   activeConversationId: string | null;
   samplesHidden: boolean;
   selectedLanguage: LanguagePreference;
-  requestedDate: string | null;
   currentUser: AuthUserProfile | null;
   onUserChange: (user: AuthUserProfile | null) => void;
   onSelectLanguage: (lang: LanguagePreference) => void;
-  onSelectRequestedDate: (date: string | null) => void;
   onSelectConversation: (conversationId: string) => void;
   onNewChat: () => void;
   onClearSamples: () => void;
@@ -30,11 +28,9 @@ export function AppShell({
   activeConversationId,
   samplesHidden,
   selectedLanguage,
-  requestedDate,
   currentUser,
   onUserChange,
   onSelectLanguage,
-  onSelectRequestedDate,
   onSelectConversation,
   onNewChat,
   onClearSamples,
@@ -73,11 +69,9 @@ export function AppShell({
           <div className="app-shell__top">
             <Navbar
               selectedLanguage={selectedLanguage}
-              requestedDate={requestedDate}
               currentUser={currentUser}
               onUserChange={onUserChange}
               onSelectLanguage={onSelectLanguage}
-              onSelectRequestedDate={onSelectRequestedDate}
               onOpenMobileSidebar={() => setMobileOpen(true)}
             />
           </div>

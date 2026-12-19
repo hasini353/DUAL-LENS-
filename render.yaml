@@ -2,6 +2,8 @@ services:
   - type: web
     name: au-compass-api
     runtime: docker
+    # NOTE: Render free plan uses an ephemeral filesystem — local SQLite/JSON resets on restart.
+    # For persistent production state, use AWS SAM (infra/template.yaml) or attach Postgres/persistent disk.
     plan: free
     rootDir: backend
     dockerfilePath: ./Dockerfile
@@ -17,6 +19,9 @@ services:
         value: sqlite
       - key: FACTS_PROVIDER
         value: sqlite
+      - key: EVAL_REPORT_PATH
+        value: /app/app/data/latest_eval_report.json
+      # Post-deploy: replace "*" with your exact frontend origin (e.g. https://au-compass-frontend.onrender.com)
       - key: CORS_ORIGINS
         value: "*"
       - key: ADMIN_API_TOKEN

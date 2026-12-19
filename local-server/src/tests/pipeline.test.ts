@@ -315,12 +315,12 @@ test('Live sitemap crawl parses sitemapindex, resolves pages, skips excluded URL
     });
     assert.equal(insta.decision, 'refuse');
 
-    // Links hidden by default on general queries, shown when user asks for link or critical schedule
+    // Grounded answers always show verified official citations for trust & hackathon compliance
     const noLink = await runtime.orchestrator.handleChat({
       query: 'What documents are required to open an AU savings account?',
       conversation_id: 'conv-nolink',
     });
-    assert.equal(noLink.show_citations, false);
+    assert.equal(noLink.show_citations, true);
     assert.ok(noLink.citations.length >= 1);
 
     const withLink = await runtime.orchestrator.handleChat({
@@ -550,6 +550,49 @@ test('Security hardening: NFKC homoglyphs, attachment injection, XXE, SSRF redir
       misconfRuntime.stopAutoRefresh();
       await new Promise<void>((resolve) => misconfServer.close(() => resolve()));
     }
+
+    // 9. Regression tests: balance escalation, Hinglish FD withdrawal, ranking precision, no spurious conflict, voice route
+    const balEsc = await prodRuntime.orchestrator.handleChat({
+      query: 'What is my account balance right now?',
+      conversation_id: 'reg-balance',
+    });
+    assert.equal(balEsc.decision, 'escalate');
+
+    const fdHinglish = await prodRuntime.orchestrator.handleChat({
+      query: 'Mera FD 6 mahine me todna hai, penalty kitni lagegi?',
+      conversation_id: 'reg-fd-hinglish',
+    });
+    assert.equal(fdHinglish.decision, 'answer');
+    assert.ok(fdHinglish.citations.some((c) => c.url.includes('fixed-deposit')));
+
+    const savingsRank = await prodRuntime.orchestrator.handleChat({
+      query: 'Explain AU savings accounts',
+      conversation_id: 'reg-savings-rank',
+    });
+    assert.equal(savingsRank.decision, 'answer');
+    assert.ok(savingsRank.citations[0].url.includes('savings-account'));
+
+    const cardCompare = await prodRuntime.orchestrator.handleChat({
+      query: 'Compare AU Zenith+ and AU LIT credit cards',
+      conversation_id: 'reg-card-compare',
+    });
+    assert.equal(cardCompare.decision, 'answer');
+    assert.equal(cardCompare.verification.has_conflict_warning, false);
+
+    const ambExplain = await prodRuntime.orchestrator.handleChat({
+      query: 'Explain AMB in simple language',
+      conversation_id: 'reg-amb',
+    });
+    assert.equal(ambExplain.decision, 'answer');
+    assert.equal(ambExplain.verification.has_conflict_warning, false);
+
+    const voiceRes = await fetch(`${baseUrl}/api/v1/voice/transcribe`, {
+      method: 'POST',
+      body: new Uint8Array([1, 2, 3]),
+    });
+    assert.equal(voiceRes.status, 200);
+    const voiceBody = (await voiceRes.json()) as { provider: string };
+    assert.equal(voiceBody.provider, 'local_browser_speech_recommended');
   } finally {
     prodRuntime.stopAutoRefresh();
     await new Promise<void>((resolve) => server.close(() => resolve()));
