@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -67,6 +67,23 @@ class Settings(BaseSettings):
     admin_api_token: str = "local-admin-dev-token"
     admin_token_param_name: str = ""
     snapshot_root_dir: str = "./sample-snapshot"
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        if self.app_env in {"staging", "prod", "aws"}:
+            if not self.admin_api_token or self.admin_api_token == "local-admin-dev-token":
+                raise ValueError(
+                    "Production/staging/aws APP_ENV must set a strong non-default ADMIN_API_TOKEN."
+                )
+            if len(self.admin_api_token) < 16:
+                raise ValueError(
+                    "Production/staging/aws ADMIN_API_TOKEN must be at least 16 characters."
+                )
+            if "*" in self.cors_origin_list:
+                raise ValueError(
+                    "Production/staging/aws APP_ENV must not allow wildcard CORS_ORIGINS='*'."
+                )
+        return self
 
     @property
     def allowed_domain_list(self) -> list[str]:

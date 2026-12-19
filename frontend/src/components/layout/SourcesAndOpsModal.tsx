@@ -107,6 +107,9 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
   const [metrics, setMetrics] = useState<AdminMetricsDTO | null>(null);
   const [conflicts, setConflicts] = useState<ConflictDTO[]>([]);
   const [crawlJobs, setCrawlJobs] = useState<CrawlStatusDTO[]>([]);
+  const [auditLogs, setAuditLogs] = useState<Array<{ id: string; timestamp: string; action: string; actor: string; details: string }>>([]);
+  const [adminDocs, setAdminDocs] = useState<Array<{ doc_id: string; title: string; canonical_url: string; version: number; status: string; effective_date: string }>>([]);
+  const [docSearch, setDocSearch] = useState<string>('');
   const [factsCount, setFactsCount] = useState<number>(0);
   const [evalSummary, setEvalSummary] = useState<EvalSummaryDTO | null>(null);
   const [adminConfig, setAdminConfig] = useState<AdminConfigDTO | null>(null);
@@ -151,7 +154,7 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
     const base = getApiBaseUrl();
     const adminHeaders = buildAdminHeaders(false);
     try {
-      const [crawlRes, metricsRes, conflictsRes, factsRes, configRes, evalRes, jobsRes] =
+      const [crawlRes, metricsRes, conflictsRes, factsRes, configRes, evalRes, jobsRes, auditRes, docsRes] =
         await Promise.all([
           fetch(`${base}/api/v1/admin/crawl/status`, { headers: adminHeaders }),
           fetch(`${base}/api/v1/admin/metrics`, { headers: adminHeaders }),
@@ -160,6 +163,8 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
           fetch(`${base}/api/v1/admin/config`, { headers: adminHeaders }),
           fetch(`${base}/api/v1/eval/summary`),
           fetch(`${base}/api/v1/admin/crawl-jobs`, { headers: adminHeaders }),
+          fetch(`${base}/api/v1/admin/audit-logs`, { headers: adminHeaders }),
+          fetch(`${base}/api/v1/admin/documents?include_superseded=true`, { headers: adminHeaders }),
         ]);
       if (!crawlRes.ok || !metricsRes.ok) {
         setBackendOnline(false);
@@ -189,6 +194,14 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
       if (jobsRes.ok) {
         const jData = (await jobsRes.json()) as { jobs?: CrawlStatusDTO[] };
         setCrawlJobs(Array.isArray(jData.jobs) ? jData.jobs.slice(0, 8) : []);
+      }
+      if (auditRes.ok) {
+        const aData = (await auditRes.json()) as { logs?: Array<{ id: string; timestamp: string; action: string; actor: string; details: string }> };
+        setAuditLogs(Array.isArray(aData.logs) ? aData.logs.slice(0, 8) : []);
+      }
+      if (docsRes.ok) {
+        const dList = (await docsRes.json()) as Array<{ doc_id: string; title: string; canonical_url: string; version: number; status: string; effective_date: string }>;
+        setAdminDocs(Array.isArray(dList) ? dList : []);
       }
       setBackendOnline(true);
     } catch {
@@ -504,9 +517,15 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                     </strong>
                   </div>
                   <div className="ops-modal__kpi">
-                    <span className="ops-modal__kpi-label">Discovered / Indexed</span>
+                    <span className="ops-modal__kpi-label">Discovered / Indexed (%)</span>
                     <strong>
-                      {crawlStatus.urls_discovered ?? crawlStatus.urls_indexed} / {crawlStatus.urls_indexed}
+                      {crawlStatus.urls_discovered ?? crawlStatus.urls_indexed} / {crawlStatus.urls_indexed} (
+                      {Math.round(
+                        ((crawlStatus.urls_indexed || 0) /
+                          Math.max(1, crawlStatus.urls_discovered ?? crawlStatus.urls_indexed)) *
+                          100,
+                      )}
+                      %)
                     </strong>
                   </div>
                   <div className="ops-modal__kpi">
@@ -622,8 +641,8 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                     Recent Crawl Job History (Local Store · {crawlJobs.length})
                   </h3>
                   <ul className="ops-modal__conflict-list">
-                    {crawlJobs.map((job) => (
-                      <li key={job.job_id} className="ops-modal__conflict-item">
+                    {crawlJobs.map((job, idx) => (
+                      <li key={`${job.job_id}-${idx}`} className="ops-modal__conflict-item">
                         <strong>
                           {job.job_id} · {job.trigger}
                         </strong>
@@ -661,6 +680,66 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                       <strong>{(evalSummary.recall_at_5 * 100).toFixed(1)}%</strong>
                     </div>
                   </div>
+                </div>
+              ) : null}
+
+              {backendOnline && adminDocs.length > 0 ? (
+                <div className="ops-modal__section">
+                  <div className="ops-modal__status-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <h3 className="ops-modal__group-title" style={{ margin: 0 }}>
+                      Indexed Documents &amp; Version History ({adminDocs.length})
+                    </h3>
+                    <input
+                      type="search"
+                      value={docSearch}
+                      onChange={(e) => setDocSearch(e.target.value)}
+                      placeholder="Filter by title, URL, or doc ID..."
+                      aria-label="Filter indexed documents"
+                      className="ops-modal__select"
+                      style={{ minWidth: '210px' }}
+                    />
+                  </div>
+                  <ul className="ops-modal__conflict-list">
+                    {adminDocs
+                      .filter((d) => {
+                        const q = docSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          d.title.toLowerCase().includes(q) ||
+                          d.canonical_url.toLowerCase().includes(q) ||
+                          d.doc_id.toLowerCase().includes(q)
+                        );
+                      })
+                      .slice(0, 12)
+                      .map((doc) => (
+                        <li key={`${doc.doc_id}-${doc.version}`} className="ops-modal__conflict-item">
+                          <strong>
+                            {doc.title} (v{doc.version} · {doc.status})
+                          </strong>
+                          <span>
+                            {doc.canonical_url} · Effective: {doc.effective_date}
+                          </span>
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {backendOnline && auditLogs.length > 0 ? (
+                <div className="ops-modal__section">
+                  <h3 className="ops-modal__group-title">
+                    Admin Audit Trail ({auditLogs.length})
+                  </h3>
+                  <ul className="ops-modal__conflict-list">
+                    {auditLogs.map((log) => (
+                      <li key={log.id} className="ops-modal__conflict-item">
+                        <strong>{log.action}</strong>
+                        <span>
+                          {log.details} · {new Date(log.timestamp).toLocaleString()}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ) : null}
 

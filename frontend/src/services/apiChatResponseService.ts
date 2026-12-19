@@ -451,6 +451,7 @@ export const apiChatResponseService: ChatResponseService & {
       );
     }
 
+    const clientStart = performance.now();
     try {
       const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
         method: 'POST',
@@ -505,6 +506,7 @@ export const apiChatResponseService: ChatResponseService & {
             }
           : undefined,
         latencyMs: data.latency_ms,
+        clientRttMs: Number((performance.now() - clientStart).toFixed(2)),
         estimatedCostUsd: data.estimated_cost_usd,
       };
     } catch (error) {

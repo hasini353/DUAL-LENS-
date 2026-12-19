@@ -319,3 +319,155 @@ def test_security_ssrf_xxe_and_path_traversal(tmp_path: Path) -> None:
         assert False, "Expected DOCTYPE/ENTITY XML rejection"
     except ValueError:
         pass
+
+
+def test_adversarial_claim_verification_and_prod_config(tmp_path: Path) -> None:
+    """Phase 3 parity: strict single-source binding, no cross-product numeric reuse, no double counting, fail-closed prod config."""
+    import pytest
+    from app.knowledge.hybrid_retriever import RetrievalHit
+    from app.verification.verifier import verify_response_grounding
+
+    container = _make_test_container(tmp_path)
+    docs = container.doc_store.list_documents(include_superseded=True)
+    savings_doc = next(d for d in docs if d.doc_id == "au-savings-open-v1")
+    fd_doc = next(d for d in docs if d.doc_id == "au-fixed-deposit-v1")
+    old_svc_doc = next(d for d in docs if d.doc_id == "au-service-fees-v1")
+
+    savings_5k = savings_doc.model_copy(
+        update={"clean_text": f"{savings_doc.clean_text} Savings account minimum balance threshold is ₹5,000."}
+    )
+    # (a) ₹5,000 on savings MUST NOT validate ₹5,000 on Fixed Deposit
+    cross_res = verify_response_grounding(
+        generated_text="AU Fixed Deposit minimum balance is ₹5,000.",
+        hits=[
+            RetrievalHit(document=savings_5k, score=0.9, bm25_score=0.9, vector_score=0.9, matched_snippet=""),
+            RetrievalHit(document=fd_doc, score=0.85, bm25_score=0.85, vector_score=0.85, matched_snippet=""),
+        ],
+        facts=[],
+        conflicts=[],
+        guardrail_flags=[],
+    )
+    assert cross_res.grounded is False
+    assert cross_res.claims_checked == 1
+    assert cross_res.claims_supported == 0
+    assert cross_res.numeric_claims_checked == 1
+    assert cross_res.numeric_claims_supported == 0
+    assert cross_res.evidence_items[0].numeric_verified is False
+
+    # (b) Card A fee MUST NOT validate Card B fee
+    card_a = savings_doc.model_copy(
+        update={
+            "doc_id": "mock-zenith",
+            "canonical_url": "https://www.au.bank.in/personal-banking/credit-cards",
+            "title": "AU Zenith+ Credit Card Fees",
+            "product_tags": ["zenith+", "credit_card"],
+            "clean_text": "AU Zenith+ Credit Card annual fee is ₹2,000 under MITC terms.",
+        }
+    )
+    card_res = verify_response_grounding(
+        generated_text="AU LIT Credit Card annual fee is ₹2,000.",
+        hits=[RetrievalHit(document=card_a, score=0.9, bm25_score=0.9, vector_score=0.9, matched_snippet="")],
+        facts=[],
+        conflicts=[],
+        guardrail_flags=[],
+    )
+    assert card_res.grounded is False
+    assert card_res.evidence_items[0].product_matched is False
+
+    # (c) Superseded v1 schedule MUST NOT validate current answer
+    sup_res = verify_response_grounding(
+        generated_text="Historical Service Fee Reckoner and Schedule of Charges (v1, superseded).",
+        hits=[RetrievalHit(document=old_svc_doc, score=0.9, bm25_score=0.9, vector_score=0.9, matched_snippet="")],
+        facts=[],
+        conflicts=[],
+        guardrail_flags=[],
+    )
+    assert sup_res.grounded is False
+    assert sup_res.evidence_items[0].status == "Superseded"
+
+    # (d) Unapproved citation host MUST be rejected
+    bad_host_res = verify_response_grounding(
+        generated_text="AU Savings Account minimum balance threshold is ₹5,000.",
+        hits=[
+            RetrievalHit(
+                document=savings_5k.model_copy(
+                    update={"canonical_url": "https://evil.example.com/savings", "url": "https://evil.example.com/savings"}
+                ),
+                score=0.9,
+                bm25_score=0.9,
+                vector_score=0.9,
+                matched_snippet="",
+            )
+        ],
+        facts=[],
+        conflicts=[],
+        guardrail_flags=[],
+    )
+    assert bad_host_res.grounded is False
+    assert bad_host_res.citation_domains_verified is False
+
+    # (e) No double counting: 1 claim with 2 numbers -> claims_checked == 1, numeric_claims_checked == 2
+    cnt_res = verify_response_grounding(
+        generated_text="AU Savings Account minimum balance threshold is ₹5,000 and interest is 7.5%.",
+        hits=[RetrievalHit(document=savings_5k, score=0.9, bm25_score=0.9, vector_score=0.9, matched_snippet="")],
+        facts=[],
+        conflicts=[],
+        guardrail_flags=[],
+    )
+    assert cnt_res.claims_checked == 1
+    assert cnt_res.numeric_claims_checked == 2
+
+    # (f) Fail-closed production Settings validation
+    with pytest.raises(ValueError):
+        Settings(app_env="prod", admin_api_token="local-admin-dev-token", cors_origins="https://aucompass.app")
+    with pytest.raises(ValueError):
+        Settings(app_env="prod", admin_api_token="short", cors_origins="https://aucompass.app")
+    with pytest.raises(ValueError):
+        Settings(app_env="prod", admin_api_token="strong-prod-token-987654", cors_origins="*")
+    valid_prod = Settings(app_env="prod", admin_api_token="strong-prod-token-987654", cors_origins="https://aucompass.app")
+    assert valid_prod.app_env == "prod"
+
+
+async def test_python_parity_unavailable_fraud_and_topic_switch(tmp_path: Path) -> None:
+    """Phase 2 & 5 parity: greeting/date/topic-switch isolation, future-rate & promo guard, informational vs real fraud."""
+    container = _make_test_container(tmp_path)
+
+    # Unavailable/future/promo checks (aligned with Node orchestrator)
+    for q in [
+        "What will AU Bank FD interest rate be in December 2028?",
+        "What are the fees for AU Bank Quantum Space Deposit?",
+        "What is the exact coupon code for zero processing fee on car loans?",
+        "What is the fee for AU Bank Metaverse Savings Account?",
+    ]:
+        r = await container.orchestrator.handle_chat(ChatRequest(query=q, conversation_id=f"p-amb-{len(q)}"))
+        assert r.decision == "clarify", f"Expected clarify for: {q}, got {r.decision}"
+
+    # Informational fraud-reporting query answers; real personal fraud escalates
+    info = await container.orchestrator.handle_chat(
+        ChatRequest(
+            query="Explain AU Bank debit card controls, NetBanking security, and fraud reporting.",
+            conversation_id="p-info-fraud",
+        )
+    )
+    assert info.decision == "answer"
+    real = await container.orchestrator.handle_chat(
+        ChatRequest(
+            query="I was scammed and there is an unauthorized transaction on my account.",
+            conversation_id="p-real-fraud",
+        )
+    )
+    assert real.decision == "escalate"
+
+    # Topic switch isolation: greeting -> historical date query -> unrelated NEFT/RTGS query
+    g = await container.orchestrator.handle_chat(ChatRequest(query="Hello", conversation_id="p-iso"))
+    assert g.category == "Welcome & Assistance"
+    hist = await container.orchestrator.handle_chat(
+        ChatRequest(query="Where can I find the schedule of charges?", conversation_id="p-iso", requested_date="2025-06-01")
+    )
+    assert hist.decision == "answer"
+    neft = await container.orchestrator.handle_chat(
+        ChatRequest(query="What are the online NEFT and RTGS transfer fees and minimum limits?", conversation_id="p-iso")
+    )
+    assert neft.decision == "answer"
+    assert neft.verification.grounded is True
+    assert all(c.status == "CURRENT" for c in neft.citations)

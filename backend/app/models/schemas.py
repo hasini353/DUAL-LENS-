@@ -101,6 +101,10 @@ class ClaimEvidenceItem(BaseModel):
     supporting_quote: str | None = None
     effective_date: str | None = None
     numeric_verified: bool = True
+    product_matched: bool = True
+    metric_matched: bool = True
+    quote_verified: bool = True
+    unit_verified: bool = True
     status: EvidenceStatus = "Verified"
     reason: str = ""
 
@@ -113,6 +117,7 @@ class VerificationSummary(BaseModel):
     claims_supported: int
     numeric_claims_checked: int = 0
     numeric_claims_supported: int = 0
+    entailment_mode: Literal["deterministic_passage_and_fact", "guardrail"] = "deterministic_passage_and_fact"
     has_conflict_warning: bool = False
     conflict_details: str | None = None
     guardrail_flags: list[str] = Field(default_factory=list)

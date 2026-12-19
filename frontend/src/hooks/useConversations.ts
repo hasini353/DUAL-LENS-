@@ -363,6 +363,19 @@ export function useConversations(
       messageId: string,
       nextFeedback: Exclude<MessageFeedback, null>,
     ) => {
+      const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://localhost:8000')
+        .trim()
+        .replace(/\/$/, '');
+      void fetch(`${apiBase}/api/v1/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          rating: nextFeedback,
+        }),
+      }).catch(() => {
+        // Non-blocking telemetry
+      });
       setConversations((prev) =>
         prev.map((conv) => {
           if (conv.id !== conversationId) {

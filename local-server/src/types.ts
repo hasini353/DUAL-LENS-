@@ -63,6 +63,10 @@ export interface ClaimEvidenceItem {
   supporting_quote: string | null;
   effective_date: string | null;
   numeric_verified: boolean;
+  product_matched?: boolean;
+  metric_matched?: boolean;
+  quote_verified?: boolean;
+  unit_verified?: boolean;
   status: EvidenceStatus;
   reason: string;
 }
@@ -75,6 +79,7 @@ export interface VerificationSummary {
   claims_supported: number;
   numeric_claims_checked?: number;
   numeric_claims_supported?: number;
+  entailment_mode?: 'deterministic_passage_and_fact' | 'guardrail';
   has_conflict_warning: boolean;
   conflict_details: string | null;
   guardrail_flags: string[];

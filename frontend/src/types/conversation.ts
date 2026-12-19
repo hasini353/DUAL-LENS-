@@ -118,6 +118,7 @@ export interface AssistantResponsePayload {
   decision?: 'answer' | 'clarify' | 'refuse' | 'escalate';
   verification?: VerificationTelemetry;
   latencyMs?: number;
+  clientRttMs?: number;
   estimatedCostUsd?: number;
 }
 

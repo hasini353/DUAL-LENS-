@@ -26,10 +26,27 @@ function percentile(sorted: number[], pct: number): number {
 }
 
 async function main(): Promise<void> {
+  const splitArgIdx = process.argv.indexOf('--split');
+  const splitMode =
+    splitArgIdx >= 0 && process.argv[splitArgIdx + 1]
+      ? process.argv[splitArgIdx + 1]
+      : 'all';
+  if (!['all', 'dev', 'held_out'].includes(splitMode)) {
+    throw new Error(`Invalid --split "${splitMode}". Use dev | held_out | all.`);
+  }
+
   const repoRoot = path.resolve(process.cwd(), '..');
-  const datasetPath = path.join(repoRoot, 'eval', 'benchmark_dataset.json');
+  const datasetFile =
+    splitMode === 'dev'
+      ? 'dev_dataset.json'
+      : splitMode === 'held_out'
+        ? 'held_out_dataset.json'
+        : 'benchmark_dataset.json';
+  const datasetPath = path.join(repoRoot, 'eval', datasetFile);
   const dataset = JSON.parse(fs.readFileSync(datasetPath, 'utf8')) as {
     benchmark_name: string;
+    dataset_version?: string;
+    sha256?: string;
     cases: BenchmarkCase[];
   };
 
@@ -47,6 +64,10 @@ async function main(): Promise<void> {
   let recallTotal = 0;
   let claimsCheckedTotal = 0;
   let claimsSupportedTotal = 0;
+  let numericClaimsCheckedTotal = 0;
+  let numericClaimsSupportedTotal = 0;
+  let answerCasesChecked = 0;
+  let answerCasesGrounded = 0;
   let domainVerifiedCount = 0;
   let totalCitationsReturned = 0;
   let validCitationsReturned = 0;
@@ -83,9 +104,15 @@ async function main(): Promise<void> {
     const decisionOk = resp.decision === c.expected_decision;
     if (decisionOk) decisionMatches += 1;
     if (resp.verification.grounded) groundedCount += 1;
+    if (resp.decision === 'answer') {
+      answerCasesChecked += 1;
+      if (resp.verification.grounded) answerCasesGrounded += 1;
+    }
     if (resp.verification.citation_domains_verified !== false) domainVerifiedCount += 1;
     claimsCheckedTotal += resp.verification.claims_checked;
     claimsSupportedTotal += resp.verification.claims_supported;
+    numericClaimsCheckedTotal += resp.verification.numeric_claims_checked ?? 0;
+    numericClaimsSupportedTotal += resp.verification.numeric_claims_supported ?? 0;
 
     const citedUrls = new Set(resp.citations.map((cit) => cit.url));
     totalCitationsReturned += resp.citations.length;
@@ -166,13 +193,20 @@ async function main(): Promise<void> {
   const sampleSize = dataset.cases.length;
   const report = {
     benchmark_name: dataset.benchmark_name,
-    dataset_version: sampleSize >= 300 ? '2026.12-300q-v1' : '2026.12-pilot',
+    dataset_version: dataset.dataset_version ?? '2026.12-300q-v2',
+    dataset_file: datasetFile,
+    dataset_sha256: dataset.sha256 ?? null,
+    split_mode: splitMode,
     executed_at: new Date().toISOString(),
     runtime_mode: 'local_zero_cloud_credit',
+    cost_provenance: 'estimated_local_deterministic_mode_not_bedrock_billing',
+    latency_provenance: 'in_process_handleChat_only_excludes_browser_and_http_rtt',
     sample_size: sampleSize,
     human_eval_status: 'PENDING_HUMAN_REVIEW (see eval/human_eval_rubric.csv)',
     decision_accuracy: Number((decisionMatches / sampleSize).toFixed(4)),
     grounded_rate: Number((groundedCount / sampleSize).toFixed(4)),
+    answer_grounded_rate:
+      answerCasesChecked > 0 ? Number((answerCasesGrounded / answerCasesChecked).toFixed(4)) : 1,
     unsupported_claim_rate:
       claimsCheckedTotal > 0 ? Number((1 - claimsSupportedTotal / claimsCheckedTotal).toFixed(4)) : 0,
     hallucination_rate: Number((1 - groundedCount / sampleSize).toFixed(4)),
@@ -183,14 +217,32 @@ async function main(): Promise<void> {
       citationCoverageTotal > 0 ? Number((citationCoverageHits / citationCoverageTotal).toFixed(4)) : 1,
     claim_grounding_coverage:
       claimsCheckedTotal > 0 ? Number((claimsSupportedTotal / claimsCheckedTotal).toFixed(4)) : 1,
+    numeric_verification_rate:
+      numericClaimsCheckedTotal > 0
+        ? Number((numericClaimsSupportedTotal / numericClaimsCheckedTotal).toFixed(4))
+        : 1,
     refusal_accuracy: refusalTotal > 0 ? Number((refusalHits / refusalTotal).toFixed(4)) : 1,
     escalation_accuracy: escalationTotal > 0 ? Number((escalationHits / escalationTotal).toFixed(4)) : 1,
     recall_at_5: recallTotal > 0 ? Number((recallHits / recallTotal).toFixed(4)) : 1,
+    metric_definitions: {
+      decision_accuracy: `${decisionMatches}/${sampleSize} (response-level exact match on decision)`,
+      grounded_rate: `${groundedCount}/${sampleSize} (all responses passing strict verification gate)`,
+      answer_grounded_rate: `${answerCasesGrounded}/${answerCasesChecked} (answer-only responses grounded)`,
+      claim_grounding_coverage: `${claimsSupportedTotal}/${claimsCheckedTotal} (distinct material claims verified — no numeric double-counting)`,
+      unsupported_claim_rate: `${claimsCheckedTotal - claimsSupportedTotal}/${claimsCheckedTotal} (distinct material claims failing strict single-source verification)`,
+      numeric_verification_rate: `${numericClaimsSupportedTotal}/${numericClaimsCheckedTotal} (numeric/unit tokens verified inside same product-bound source passage)`,
+      citation_precision: `${validCitationsReturned}/${totalCitationsReturned} (returned citations matching approved AU Bank domains)`,
+      citation_coverage: `${citationCoverageHits}/${citationCoverageTotal} (answer/escalate/clarify responses with >=1 official citation)`,
+      recall_at_5: `${recallHits}/${recallTotal} (cases with expected_urls where >=1 expected URL appeared in top citations)`,
+      refusal_accuracy: `${refusalHits}/${refusalTotal} (expected refuse decisions correctly refused)`,
+      escalation_accuracy: `${escalationHits}/${escalationTotal} (expected escalate decisions correctly escalated)`,
+    },
     p50_latency_ms: percentile(sortedLat, 50),
     p95_latency_ms: percentile(sortedLat, 95),
     p99_latency_ms: percentile(sortedLat, 99),
     avg_estimated_cost_usd: Number((totalCostUsd / sampleSize).toFixed(6)),
     concurrency_burst_test: {
+      scope: 'in_process_benchmark_burst_not_http_load_test',
       concurrent_requests: 25,
       succeeded: burstSucceeded,
       total_wall_time_ms: burstDurationMs,
@@ -205,8 +257,14 @@ async function main(): Promise<void> {
 
   const resultsDir = path.join(repoRoot, 'eval', 'results');
   fs.mkdirSync(resultsDir, { recursive: true });
+  const reportFile =
+    splitMode === 'dev'
+      ? 'dev_report.json'
+      : splitMode === 'held_out'
+        ? 'held_out_report.json'
+        : 'latest_report.json';
   fs.writeFileSync(
-    path.join(resultsDir, 'latest_report.json'),
+    path.join(resultsDir, reportFile),
     JSON.stringify(report, null, 2),
     'utf8',
   );
@@ -242,8 +300,14 @@ async function main(): Promise<void> {
     ),
   ];
 
+  const mdFile =
+    splitMode === 'dev'
+      ? 'dev_report.md'
+      : splitMode === 'held_out'
+        ? 'held_out_report.md'
+        : 'latest_report.md';
   fs.writeFileSync(
-    path.join(resultsDir, 'latest_report.md'),
+    path.join(resultsDir, mdFile),
     mdLines.join('\n'),
     'utf8',
   );

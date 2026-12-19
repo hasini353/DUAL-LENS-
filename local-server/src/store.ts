@@ -165,7 +165,7 @@ export class LocalKnowledgeAndSessionStore {
   private auditLogs: AdminAuditEntry[] = [];
   private feedbackEntries: FeedbackEntry[] = [];
   private sessions = new Map<string, SessionState>();
-  private lastCrawl: CrawlStatusResponse;
+  private lastCrawl!: CrawlStatusResponse;
   private autoRefreshEnabled = true;
   private autoRefreshIntervalSeconds: number;
   private autoRefreshMode: 'seed_snapshot' | 'live_sitemap' = 'seed_snapshot';
@@ -174,9 +174,11 @@ export class LocalKnowledgeAndSessionStore {
   private readonly factsFile: string;
   private readonly conflictsFile: string;
   private readonly crawlJobsFile: string;
+  private readonly crawlStateFile: string;
   private readonly auditLogsFile: string;
   private readonly feedbackFile: string;
   private readonly sessionsFile: string;
+  private missedScheduledRunDetected = false;
 
   constructor(
     private readonly dataDir: string,
@@ -188,6 +190,7 @@ export class LocalKnowledgeAndSessionStore {
     this.factsFile = path.join(this.dataDir, 'structured_facts.json');
     this.conflictsFile = path.join(this.dataDir, 'conflicts.json');
     this.crawlJobsFile = path.join(this.dataDir, 'crawl_jobs.json');
+    this.crawlStateFile = path.join(this.dataDir, 'crawl_state.json');
     this.auditLogsFile = path.join(this.dataDir, 'audit_logs.json');
     this.feedbackFile = path.join(this.dataDir, 'feedback.json');
     this.sessionsFile = path.join(this.dataDir, 'sessions.json');
@@ -195,30 +198,80 @@ export class LocalKnowledgeAndSessionStore {
     this.loadOrSeed();
     this.autoRefreshIntervalSeconds = Math.max(60, this.crawlIntervalHours * 3600);
     const now = new Date();
-    const next = new Date(now.getTime() + this.autoRefreshIntervalSeconds * 1000);
-    this.lastCrawl = {
-      job_id: 'seed-init',
-      status: 'COMPLETED',
-      crawl_status: 'COMPLETED',
-      indexing_status: 'INDEXED',
-      trigger: 'startup_seed',
-      started_at: now.toISOString(),
-      finished_at: now.toISOString(),
-      duration_ms: 0,
-      last_successful_update: now.toISOString(),
-      next_scheduled_refresh: next.toISOString(),
-      urls_discovered: this.listDocuments(false).length,
-      urls_indexed: this.listDocuments(false).length,
-      urls_skipped_excluded: 0,
-      redirects_resolved: 0,
-      duplicates_collapsed: 0,
-      stale_documents: this.countStaleDocuments(),
-      unresolved_conflicts: this.conflicts.length,
-      retry_count: 0,
-      per_url_status: [],
-      failures: [],
-    };
-    this.recordCrawlJob(this.lastCrawl);
+    let restored = false;
+    if (fs.existsSync(this.crawlStateFile)) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(this.crawlStateFile, 'utf8')) as {
+          lastCrawl?: CrawlStatusResponse;
+          autoRefreshEnabled?: boolean;
+          autoRefreshIntervalSeconds?: number;
+          autoRefreshMode?: 'seed_snapshot' | 'live_sitemap';
+        };
+        if (saved.lastCrawl && saved.lastCrawl.job_id) {
+          this.lastCrawl = saved.lastCrawl;
+          this.autoRefreshEnabled = saved.autoRefreshEnabled ?? true;
+          this.autoRefreshIntervalSeconds = saved.autoRefreshIntervalSeconds ?? this.autoRefreshIntervalSeconds;
+          this.autoRefreshMode = saved.autoRefreshMode ?? 'seed_snapshot';
+          const nextDueMs = Date.parse(saved.lastCrawl.next_scheduled_refresh ?? '');
+          if (Number.isFinite(nextDueMs) && nextDueMs < now.getTime()) {
+            this.missedScheduledRunDetected = true;
+            this.recordAuditLog(
+              'missed_scheduled_refresh_detected',
+              'scheduler',
+              `Process restarted past scheduled refresh (${saved.lastCrawl.next_scheduled_refresh}); state preserved without silent reset.`,
+            );
+          }
+          restored = true;
+        }
+      } catch {
+        // Fallback to initial seed state if state file is corrupted
+      }
+    }
+
+    if (!restored) {
+      const next = new Date(now.getTime() + this.autoRefreshIntervalSeconds * 1000);
+      this.lastCrawl = {
+        job_id: `seed-init-${now.getTime().toString(36)}`,
+        status: 'COMPLETED',
+        crawl_status: 'COMPLETED',
+        indexing_status: 'INDEXED',
+        trigger: 'startup_seed',
+        started_at: now.toISOString(),
+        finished_at: now.toISOString(),
+        duration_ms: 0,
+        last_successful_update: now.toISOString(),
+        next_scheduled_refresh: next.toISOString(),
+        urls_discovered: this.listDocuments(false).length,
+        urls_indexed: this.listDocuments(false).length,
+        urls_skipped_excluded: 0,
+        redirects_resolved: 0,
+        duplicates_collapsed: 0,
+        stale_documents: this.countStaleDocuments(),
+        unresolved_conflicts: this.conflicts.length,
+        retry_count: 0,
+        per_url_status: [],
+        failures: [],
+      };
+      this.recordCrawlJob(this.lastCrawl);
+    }
+    this.saveCrawlState();
+  }
+
+  private saveCrawlState(): void {
+    this.writeAtomic(
+      this.crawlStateFile,
+      JSON.stringify(
+        {
+          lastCrawl: this.lastCrawl,
+          autoRefreshEnabled: this.autoRefreshEnabled,
+          autoRefreshIntervalSeconds: this.autoRefreshIntervalSeconds,
+          autoRefreshMode: this.autoRefreshMode,
+          missedScheduledRunDetected: this.missedScheduledRunDetected,
+        },
+        null,
+        2,
+      ),
+    );
   }
 
   private loadOrSeed(): void {
@@ -280,6 +333,7 @@ export class LocalKnowledgeAndSessionStore {
     this.crawlJobs.unshift(job);
     this.crawlJobs = this.crawlJobs.slice(0, 50);
     this.writeAtomic(this.crawlJobsFile, JSON.stringify(this.crawlJobs, null, 2));
+    this.saveCrawlState();
   }
 
   listCrawlJobs(): CrawlStatusResponse[] {
@@ -502,6 +556,10 @@ export class LocalKnowledgeAndSessionStore {
     };
   }
 
+  hasMissedScheduledRun(): boolean {
+    return this.missedScheduledRunDetected;
+  }
+
   setAutoRefreshSchedule(
     enabled: boolean,
     intervalSeconds: number,
@@ -515,6 +573,7 @@ export class LocalKnowledgeAndSessionStore {
       ...this.lastCrawl,
       next_scheduled_refresh: new Date(Date.now() + clamped * 1000).toISOString(),
     };
+    this.saveCrawlState();
     return this.getCrawlStatus();
   }
 
@@ -772,40 +831,60 @@ export class LocalKnowledgeAndSessionStore {
     }
 
     const seenHashes = new Set<string>();
+    const perUrlStatus: PerUrlCrawlStatus[] = [];
+    let totalRetries = 0;
+    const fetchWithRetry = async (u: string): Promise<{ finalUrl: string; text: string; contentType: string; retries: number }> => {
+      try {
+        const res = await fetchText(u);
+        return { ...res, retries: 0 };
+      } catch {
+        totalRetries += 1;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const res = await fetchText(u);
+        return { ...res, retries: 1 };
+      }
+    };
     const concurrency = 8;
     for (let i = 0; i < candidateUrls.length; i += concurrency) {
       const batch = candidateUrls.slice(i, i + concurrency);
-      const outcomes = await Promise.allSettled(batch.map((u) => fetchText(u).then((res) => ({ rawUrl: u, ...res }))));
+      const outcomes = await Promise.allSettled(batch.map((u) => fetchWithRetry(u).then((res) => ({ rawUrl: u, ...res }))));
       for (let idx = 0; idx < outcomes.length; idx += 1) {
         const outcome = outcomes[idx];
         const rawUrl = batch[idx];
         if (outcome.status === 'rejected') {
+          const errMsg = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
           failures.push({
             url: rawUrl,
-            error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+            error: errMsg,
             timestamp: new Date().toISOString(),
           });
+          perUrlStatus.push({ url: rawUrl, status: 'FAILED', retries: 1, error: errMsg });
           continue;
         }
-        const { finalUrl, text, contentType } = outcome.value;
+        const { finalUrl, text, contentType, retries } = outcome.value;
         const normRaw = normalizeUrl(rawUrl);
         const normFinal = normalizeUrl(finalUrl);
         if (!isApprovedUrl(normFinal, options.allowedDomains)) {
           skippedExcluded += 1;
+          perUrlStatus.push({ url: rawUrl, status: 'SKIPPED', retries });
           continue;
         }
         if (normFinal !== normRaw) {
           redirectsResolved += 1;
         }
         if (contentType.toLowerCase().includes('pdf') || normFinal.endsWith('.pdf')) {
-          // Local zero-dependency Node runtime notes PDF URLs without binary PDF parser
+          perUrlStatus.push({ url: normFinal, status: 'SKIPPED', retries, error: 'PDF parsing handled by Python backend' });
           continue;
         }
         const { title, cleanText, tables } = stripHtml(text);
-        if (cleanText.length < 40) continue;
+        if (cleanText.length < 40) {
+          perUrlStatus.push({ url: normFinal, status: 'SKIPPED', retries });
+          continue;
+        }
         const hash = crypto.createHash('sha256').update(cleanText, 'utf8').digest('hex');
         if (seenHashes.has(hash)) {
           duplicatesCollapsed += 1;
+          perUrlStatus.push({ url: normFinal, status: 'DUPLICATE', retries });
           continue;
         }
         seenHashes.add(hash);
@@ -828,6 +907,7 @@ export class LocalKnowledgeAndSessionStore {
           tables,
           product_tags: [],
         });
+        perUrlStatus.push({ url: normFinal, status: 'INDEXED', retries, version: 1 });
         indexed += 1;
       }
     }
@@ -855,7 +935,8 @@ export class LocalKnowledgeAndSessionStore {
       duplicates_collapsed: duplicatesCollapsed,
       stale_documents: this.countStaleDocuments(),
       unresolved_conflicts: this.conflicts.length,
-      retry_count: 0,
+      retry_count: totalRetries,
+      per_url_status: perUrlStatus.slice(0, 100),
       failures,
     };
     this.recordCrawlJob(this.lastCrawl);

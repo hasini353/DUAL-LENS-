@@ -451,9 +451,9 @@ class LocalGroundedLLMProvider:
                 )
             )
 
-        plain_text = " ".join(
+        plain_text = "\n".join(
             [primary_summary]
-            + key_points
+            + [re.sub(r"^\*\*[^*]+:\*\*\s*", "", kp) for kp in key_points]
             + [f"{f.product_name} {f.metric_name}: {f.metric_value}" for f in facts[:3]]
         )
         follow_ups = _default_follow_ups(language, top_doc.category)

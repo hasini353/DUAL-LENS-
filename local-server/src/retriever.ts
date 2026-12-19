@@ -5,16 +5,19 @@ const STOP_WORDS = new Set([
   'from', 'with', 'by', 'and', 'or', 'can', 'could', 'would', 'should', 'will', 'do',
   'does', 'did', 'i', 'me', 'my', 'we', 'you', 'your', 'it', 'its', 'what', 'which',
   'where', 'when', 'who', 'how', 'please', 'tell', 'explain', 'give', 'about',
-  'au', 'bank', 'banks', 'small', 'finance', 'latest', 'find',
-  'compare', 'difference', 'versus', 'vs', 'between',
+  'au', 'bank', 'banks', 'small', 'finance', 'latest', 'find', 'under', 'after',
+  'before', 'over', 'through', 'into', 'there', 'here', 'shown', 'listed', 'exact',
+  'compare', 'difference', 'versus', 'vs', 'between', 'summarize', 'overview',
   'have', 'query', 'question', 'questions', 'help', 'ask', 'info', 'information',
-  'details', 'need', 'want', 'know', 'looking', 'something',
+  'details', 'need', 'want', 'know', 'looking', 'something', 'used', 'use', 'check',
   'mean', 'means', 'meaning', 'simple', 'plain', 'language', 'words', 'banking',
   'mera', 'meri', 'mere', 'mahine', 'mahina', 'mein', 'hai', 'hain', 'kya', 'kaise',
   'kitna', 'kitni', 'lagega', 'lagegi', 'lagta', 'lagti', 'hoga', 'hogi', 'karna',
   'kare', 'chahiye', 'milega', 'milegi', 'batao', 'bataye', 'bataiye', 'liye', 'ke',
   'ka', 'ki', 'ko', 'se', 'par', 'aur', 'nahi', 'iska', 'iski', 'iske', 'uska',
   'uski', 'uske', 'isme', 'agar', 'toh', 'bhi', 'kahan', 'kaunsa', 'kaunsi',
+  'tak', 'karta', 'karti', 'karte', 'hota', 'hoti', 'hote', 'rupay', 'rupee', 'rupees',
+  'rs', 'paise', 'wala', 'wali', 'wale', 'bata', 'dena', 'raha', 'rahi', 'rahe',
   'और', 'के', 'की', 'का', 'को', 'में', 'से', 'पर', 'क्या', 'हैं', 'है', 'कौन', 'लिए', 'नियम',
   'बैंक', 'बारे', 'जानकारी', 'दीजिए', 'बताइए', 'कहाँ', 'देखें', 'मिलेगी', 'करने', 'दर्ज',
 ]);
@@ -37,6 +40,17 @@ const SINGULAR_NORMALIZE: Record<string, string> = {
   schemes: 'scheme',
   subsidies: 'subsidy',
   faqs: 'faq',
+  complaints: 'complaint',
+  disclosures: 'disclosure',
+  controls: 'control',
+  standards: 'standard',
+  notices: 'notice',
+  updates: 'update',
+  options: 'option',
+  lockins: 'lock-in',
+  nris: 'nri',
+  channels: 'channel',
+  documents: 'document',
 };
 
 const QUERY_EXPANSIONS: Record<string, string[]> = {
@@ -73,6 +87,23 @@ const QUERY_EXPANSIONS: Record<string, string[]> = {
   term: ['fixed', 'deposit'],
   yield: ['interest', 'rate', 'benefit'],
   atm: ['debit', 'card', 'pin'],
+  covered: ['coverage', 'insuring', 'insurance', 'dicgc'],
+  cover: ['coverage', 'insuring', 'insurance', 'dicgc'],
+  handles: ['grievance', 'nodal', 'escalation', 'complaint'],
+  handle: ['grievance', 'nodal', 'escalation', 'complaint'],
+  unresolved: ['complaint', 'grievance', 'nodal', 'escalation'],
+  initial: ['support', 'customer', 'care', 'escalation'],
+  continuity: ['registration', 'gst', 'udyam', 'eligibility', 'documents', 'vintage'],
+  verify: ['documents', 'kyc', 'proof', 'eligibility'],
+  tracking: ['complaint', 'grievance', 'portal', 'track'],
+  allotment: ['locker', 'branch', 'availability', 'agreement'],
+  standards: ['privacy', 'policy', 'protection', 'data'],
+  reporting: ['complaint', 'support', 'grievance', 'security'],
+  'lock-in': ['premature', 'withdrawal', 'lock', 'fd'],
+  lockin: ['premature', 'withdrawal', 'lock', 'fd'],
+  lockins: ['premature', 'withdrawal', 'lock', 'fd'],
+  dicgc: ['insurance', 'coverage', 'insuring', 'deposit', '5,00,000'],
+  tollfree: ['toll', 'free', '1800', 'contact', 'support'],
   खाता: ['account', 'savings'],
   खोलना: ['open', 'opening', 'kyc'],
   बचत: ['savings', 'account'],
@@ -226,6 +257,25 @@ export class HybridRetriever {
       }
     }
     this.vocabByFreq = vocabList.sort((a, b) => b.df - a.df);
+  }
+
+  hasKnownTerm(term: string): boolean {
+    const clean = term.toLowerCase().trim();
+    if (!clean) return false;
+    const norm = SINGULAR_NORMALIZE[clean] ?? clean;
+    return this.idf.has(clean) || this.idf.has(norm) || Boolean(QUERY_EXPANSIONS[clean]) || Boolean(QUERY_EXPANSIONS[norm]);
+  }
+
+  getMaxEffectiveYear(): number {
+    let maxYear = 2026;
+    for (const doc of this.docs) {
+      const m = doc.effective_date?.match(/^(\d{4})/);
+      if (m) {
+        const y = Number(m[1]);
+        if (y > maxYear) maxYear = y;
+      }
+    }
+    return maxYear;
   }
 
   private resolveFuzzyTerm(word: string): string | null {

@@ -24,11 +24,34 @@ export interface LocalServerConfig {
 export function loadConfig(overrides: Partial<LocalServerConfig> = {}): LocalServerConfig {
   const defaultDataDir = path.resolve(process.cwd(), 'data');
   const defaultSnapshotRoot = path.resolve(process.cwd(), '..', 'sample-snapshot');
-  const appEnv = process.env.APP_ENV ?? 'local';
-  const rawAdminToken = process.env.ADMIN_API_TOKEN ?? (appEnv === 'local' ? 'local-admin-dev-token' : '');
+  const appEnv = overrides.appEnv ?? process.env.APP_ENV ?? 'local';
+  const isStrictEnv = appEnv === 'prod' || appEnv === 'production' || appEnv === 'staging' || appEnv === 'aws';
+  const rawAdminToken =
+    overrides.adminToken ??
+    process.env.ADMIN_API_TOKEN ??
+    (isStrictEnv ? '' : 'local-admin-dev-token');
+  const rawCorsOrigins =
+    overrides.corsOrigins ??
+    (process.env.CORS_ORIGINS ?? (isStrictEnv ? '' : '*'))
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean);
+
+  if (isStrictEnv) {
+    if (!rawAdminToken || rawAdminToken === 'local-admin-dev-token' || rawAdminToken.length < 16) {
+      throw new Error(
+        `SECURITY_CONFIG_ERROR: APP_ENV="${appEnv}" rejects empty, default, or short (<16 char) ADMIN_API_TOKEN.`,
+      );
+    }
+    if (rawCorsOrigins.length === 0 || rawCorsOrigins.includes('*')) {
+      throw new Error(
+        `SECURITY_CONFIG_ERROR: APP_ENV="${appEnv}" rejects empty or wildcard CORS_ORIGINS="*".`,
+      );
+    }
+  }
+
   return {
     port: Number(process.env.PORT ?? 8000),
-    appEnv,
     apiVersion: process.env.API_VERSION ?? 'v1',
     configVersion: process.env.CONFIG_VERSION ?? '2026.12.1',
     llmProvider:
@@ -47,11 +70,6 @@ export function loadConfig(overrides: Partial<LocalServerConfig> = {}): LocalSer
     minEvidenceScore: Number(process.env.MIN_EVIDENCE_SCORE ?? 0.16),
     dataDir: process.env.LOCAL_DATA_DIR ?? defaultDataDir,
     snapshotRootDir: process.env.SNAPSHOT_ROOT_DIR ?? defaultSnapshotRoot,
-    adminToken: rawAdminToken,
-    corsOrigins: (process.env.CORS_ORIGINS ?? '*')
-      .split(',')
-      .map((o) => o.trim())
-      .filter(Boolean),
     allowedDomains: (
       process.env.ALLOWED_DOMAINS ?? 'www.au.bank.in,au.bank.in,www.aubank.in,aubank.in'
     )
@@ -59,5 +77,8 @@ export function loadConfig(overrides: Partial<LocalServerConfig> = {}): LocalSer
       .map((d) => d.trim().toLowerCase())
       .filter(Boolean),
     ...overrides,
+    appEnv,
+    adminToken: rawAdminToken,
+    corsOrigins: rawCorsOrigins,
   };
 }

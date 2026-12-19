@@ -26,7 +26,11 @@ from app.models.schemas import (
     VerificationSummary,
 )
 from app.orchestration.language import detect_language, normalize_for_retrieval
-from app.orchestration.query_planner import plan_query
+from app.orchestration.query_planner import (
+    decompose_query,
+    detect_unavailable_entity_or_temporal,
+    plan_query,
+)
 from app.orchestration.session_store import SessionStore, SessionTurn
 from app.providers.llm import LLMProvider, format_friendly_date
 from app.verification.verifier import build_citations, verify_response_grounding
@@ -257,6 +261,17 @@ class CompassOrchestrator:
                 started=started,
             )
 
+        unavailable, _unavail_label, _unavail_msg = detect_unavailable_entity_or_temporal(
+            guard.redacted_query
+        )
+        if unavailable:
+            return self._build_unavailable_response(
+                request=request,
+                detected_lang=detected_lang,
+                response_lang=response_lang,
+                started=started,
+            )
+
         # Check cache for context-free repeat queries
         wants_link = bool(_LINK_REQUEST_PAT.search(guard.redacted_query))
         cache_key = (
@@ -292,15 +307,37 @@ class CompassOrchestrator:
         if request.requested_date:
             # Point-in-time historical retrieval
             scoped_docs = self._doc_store.list_documents(requested_date=request.requested_date)
-            temp_retriever = HybridRetriever()
-            temp_retriever.index_documents(scoped_docs)
-            hits = temp_retriever.search(
-                plan.resolved_query, top_k=self._settings.max_context_passages
-            )
+            active_retriever = HybridRetriever()
+            active_retriever.index_documents(scoped_docs)
         else:
-            hits = self._retriever.search(
-                plan.resolved_query, top_k=self._settings.max_context_passages
-            )
+            active_retriever = self._retriever
+
+        hits = active_retriever.search(
+            plan.resolved_query, top_k=self._settings.max_context_passages
+        )
+        sub_queries = decompose_query(guard.redacted_query)
+        if len(sub_queries) >= 2:
+            merged_by_url = {h.document.canonical_url: h for h in hits}
+            sub_top = []
+            for sq in sub_queries:
+                sq_hits = active_retriever.search(sq, top_k=2)
+                if sq_hits and sq_hits[0].score >= self._settings.min_evidence_score:
+                    sub_top.append(sq_hits[0])
+                for h in sq_hits:
+                    prev = merged_by_url.get(h.document.canonical_url)
+                    if prev is None or h.score > prev.score:
+                        merged_by_url[h.document.canonical_url] = h
+            if sub_top:
+                ordered = []
+                seen_urls: set[str] = set()
+                for h in [*sub_top, *hits, *sorted(merged_by_url.values(), key=lambda x: x.score, reverse=True)]:
+                    if h.document.canonical_url in seen_urls:
+                        continue
+                    seen_urls.add(h.document.canonical_url)
+                    ordered.append(h)
+                    if len(ordered) >= max(self._settings.max_context_passages, 5):
+                        break
+                hits = ordered
 
         facts = self._facts.query_facts(
             plan.resolved_query, requested_date=request.requested_date

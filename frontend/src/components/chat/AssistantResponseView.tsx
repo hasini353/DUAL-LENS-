@@ -191,7 +191,7 @@ export function AssistantResponseView({
             role="note"
             title={
               typeof response.latencyMs === 'number'
-                ? `${response.verificationNote} (Response time: ${response.latencyMs}ms)`
+                ? `${response.verificationNote} (Server: ${response.latencyMs}ms${typeof response.clientRttMs === 'number' ? ` · Browser RTT: ${response.clientRttMs}ms` : ''})`
                 : response.verificationNote
             }
           >

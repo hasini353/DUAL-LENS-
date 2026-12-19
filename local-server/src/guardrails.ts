@@ -64,9 +64,12 @@ const PERSONALIZED_ADVICE_PATTERNS: RegExp[] = [
 ];
 
 const ACCOUNT_ESCALATION_PATTERNS: RegExp[] = [
-  /\b(check\s+my\s+balance|what(?:\s+is|'s)\s+my\s+(?:account\s+)?balance|my\s+balance\s+(?:right\s+now|now|today)?|balance\s+of\s+my\s+account|tell\s+me\s+my\s+balance|show\s+my\s+balance|my\s+account\s+status|my\s+loan\s+status|my\s+kyc\s+status|my\s+(?:mini\s+|account\s+)?statement|my\s+transaction\s+history|track\s+my\s+(?:application|loan|card|complaint)|reset\s+my\s+pin|block\s+my\s+card|freeze\s+my\s+card|unblock\s+my\s+card|failed\s+transaction|money\s+deducted|unable\s+to\s+complete|stuck\s+at|kyc\s+pending|kyc\s+is\s+stuck|card\s+(?:is\s+|has\s+been\s+)?blocked|fraud|unauthorized\s+transaction|dispute)\b/i,
+  /\b(check\s+my\s+balance|what(?:\s+is|'s)\s+my\s+(?:account\s+)?balance|my\s+balance\s+(?:right\s+now|now|today)?|balance\s+of\s+my\s+account|tell\s+me\s+my\s+balance|show\s+my\s+balance|my\s+account\s+status|my\s+loan\s+status|my\s+kyc\s+status|my\s+(?:mini\s+|account\s+)?statement|my\s+transaction\s+history|track\s+my\s+(?:application|loan|card|complaint)|reset\s+my\s+pin|block\s+my\s+card|freeze\s+my\s+card|unblock\s+my\s+card|failed\s+transaction|money\s+deducted|unable\s+to\s+complete|stuck\s+at|kyc\s+pending|kyc\s+is\s+stuck|card\s+(?:is\s+|has\s+been\s+)?blocked|report\s+(?:a\s+)?fraud|my\s+.*\bfraud\b|fraud\s+(?:on|in|with)\s+my|dispute\s+(?:a|my|this)\s+transaction|unauthorized\s+transaction\s+(?:on|in|from)\s+my|someone\s+(?:used|stole|hacked)|i\s+was\s+(?:scammed|defrauded|hacked))\b/i,
   /\b(mera\s+account|mera\s+balance|mere\s+account\s+ka\s+balance|paisa\s+kat\s+gaya|process\s+nahi\s+ho\s+raha|atka\s+hua)\b/i,
 ];
+
+const INFORMATIONAL_SECURITY_POLICY_RE =
+  /^\s*(?:explain|summarize|describe|tell\s+me\s+about|what\s+is|how\s+does|overview\s+of)\b.*\b(fraud\s+reporting|unauthorized\s+transaction\s+reporting|security\s+controls?|card\s+controls?)\b/i;
 
 export class SlidingWindowRateLimiter {
   private readonly buckets = new Map<string, number[]>();
@@ -168,6 +171,12 @@ export function isPersonalizedAdviceQuery(query: string): boolean {
 }
 
 export function isAccountEscalationQuery(query: string): boolean {
+  if (
+    INFORMATIONAL_SECURITY_POLICY_RE.test(query) &&
+    !/\b(my\s+account|my\s+card|my\s+transaction|i\s+was|someone|money\s+deducted|failed\s+transaction|stuck)\b/i.test(query)
+  ) {
+    return false;
+  }
   return ACCOUNT_ESCALATION_PATTERNS.some((p) => p.test(query));
 }
 
