@@ -12,7 +12,11 @@ services:
       - key: APP_ENV
         value: prod
       - key: LLM_PROVIDER
-        value: local_grounded
+        value: openai
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_BASE_URL
+        value: https://api.openai.com/v1
       - key: STORAGE_PROVIDER
         value: local
       - key: SESSION_PROVIDER
@@ -21,9 +25,9 @@ services:
         value: sqlite
       - key: EVAL_REPORT_PATH
         value: /app/app/data/latest_eval_report.json
-      # Post-deploy: replace "*" with your exact frontend origin (e.g. https://au-compass-frontend.onrender.com)
+      # Exact deployed frontend origin (wildcard "*" is rejected in prod/staging/aws)
       - key: CORS_ORIGINS
-        value: "*"
+        value: https://au-compass-frontend.onrender.com
       - key: ADMIN_API_TOKEN
         generateValue: true
 
@@ -38,7 +42,7 @@ services:
         fromService:
           type: web
           name: au-compass-api
-          property: host
+          envVarKey: RENDER_EXTERNAL_URL
     routes:
       - type: rewrite
         source: /*
