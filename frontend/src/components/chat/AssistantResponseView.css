@@ -421,6 +421,102 @@
   color: var(--text-secondary);
 }
 
+.assistant-card__evidence-details {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-subtle);
+  padding: 0.5rem 0.75rem;
+}
+
+.assistant-card__evidence-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--action-secondary);
+}
+
+.assistant-card__evidence-list {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.assistant-card__evidence-item {
+  border-left: 3px solid var(--action-primary);
+  background-color: var(--surface-primary);
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.assistant-card__evidence-item--warn {
+  border-left-color: #F2B84B;
+}
+
+.assistant-card__evidence-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.assistant-card__evidence-tag {
+  font-size: 0.625rem;
+  font-weight: 700;
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--radius-pill);
+  text-transform: uppercase;
+}
+
+.assistant-card__evidence-tag--ok {
+  background-color: rgba(0, 166, 166, 0.14);
+  color: #0b5d5d;
+}
+
+.assistant-card__evidence-tag--warn {
+  background-color: rgba(242, 184, 75, 0.25);
+  color: #7c4a03;
+}
+
+.assistant-card__evidence-claim {
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.assistant-card__evidence-quote {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.assistant-card__evidence-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  font-size: 0.65rem;
+  color: var(--text-secondary);
+}
+
+.assistant-card__evidence-link {
+  color: var(--action-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.assistant-card__evidence-link:hover {
+  text-decoration: underline;
+}
+
 .assistant-card__evidence-pill {
   display: inline-flex;
   align-items: center;

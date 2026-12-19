@@ -4,11 +4,14 @@ import path from 'node:path';
 import { sanitizeKnowledgeText } from './guardrails.js';
 import { buildSeedConflicts, buildSeedDocuments, buildSeedFacts } from './seedKnowledge.js';
 import type {
+  AdminAuditEntry,
   CanonicalDocument,
   ConflictRecord,
   CrawlFailure,
   CrawlStatusResponse,
   DocumentTable,
+  FeedbackEntry,
+  PerUrlCrawlStatus,
   StructuredFact,
 } from './types.js';
 
@@ -132,22 +135,35 @@ function parseSitemapXml(xmlText: string): { pageUrls: string[]; childSitemaps: 
   return { pageUrls, childSitemaps };
 }
 
-function stripHtml(html: string): { title: string; cleanText: string; tables: DocumentTable[] } {
+function stripHtml(html: string): {
+  title: string;
+  cleanText: string;
+  tables: DocumentTable[];
+  sectionHeadings: string[];
+} {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : 'AU Bank Public Page';
+  const sectionHeadings: string[] = [];
+  for (const hm of html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)) {
+    const hText = hm[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (hText && sectionHeadings.length < 12) sectionHeadings.push(hText);
+  }
   const tables = extractTablesFromHtml(html);
   const noScripts = html
     .replace(/<(script|style|noscript|nav|footer|aside)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return { title, cleanText: sanitizeKnowledgeText(noScripts), tables };
+  return { title, cleanText: sanitizeKnowledgeText(noScripts), tables, sectionHeadings };
 }
 
 export class LocalKnowledgeAndSessionStore {
   private docs: CanonicalDocument[] = [];
   private facts: StructuredFact[] = [];
   private conflicts: ConflictRecord[] = [];
+  private crawlJobs: CrawlStatusResponse[] = [];
+  private auditLogs: AdminAuditEntry[] = [];
+  private feedbackEntries: FeedbackEntry[] = [];
   private sessions = new Map<string, SessionState>();
   private lastCrawl: CrawlStatusResponse;
   private autoRefreshEnabled = true;
@@ -157,6 +173,9 @@ export class LocalKnowledgeAndSessionStore {
   private readonly docsFile: string;
   private readonly factsFile: string;
   private readonly conflictsFile: string;
+  private readonly crawlJobsFile: string;
+  private readonly auditLogsFile: string;
+  private readonly feedbackFile: string;
   private readonly sessionsFile: string;
 
   constructor(
@@ -168,6 +187,9 @@ export class LocalKnowledgeAndSessionStore {
     this.docsFile = path.join(this.dataDir, 'canonical_documents.json');
     this.factsFile = path.join(this.dataDir, 'structured_facts.json');
     this.conflictsFile = path.join(this.dataDir, 'conflicts.json');
+    this.crawlJobsFile = path.join(this.dataDir, 'crawl_jobs.json');
+    this.auditLogsFile = path.join(this.dataDir, 'audit_logs.json');
+    this.feedbackFile = path.join(this.dataDir, 'feedback.json');
     this.sessionsFile = path.join(this.dataDir, 'sessions.json');
 
     this.loadOrSeed();
@@ -177,9 +199,12 @@ export class LocalKnowledgeAndSessionStore {
     this.lastCrawl = {
       job_id: 'seed-init',
       status: 'COMPLETED',
+      crawl_status: 'COMPLETED',
+      indexing_status: 'INDEXED',
       trigger: 'startup_seed',
       started_at: now.toISOString(),
       finished_at: now.toISOString(),
+      duration_ms: 0,
       last_successful_update: now.toISOString(),
       next_scheduled_refresh: next.toISOString(),
       urls_discovered: this.listDocuments(false).length,
@@ -189,8 +214,11 @@ export class LocalKnowledgeAndSessionStore {
       duplicates_collapsed: 0,
       stale_documents: this.countStaleDocuments(),
       unresolved_conflicts: this.conflicts.length,
+      retry_count: 0,
+      per_url_status: [],
       failures: [],
     };
+    this.recordCrawlJob(this.lastCrawl);
   }
 
   private loadOrSeed(): void {
@@ -226,6 +254,16 @@ export class LocalKnowledgeAndSessionStore {
       this.conflicts = buildSeedConflicts();
     }
 
+    if (fs.existsSync(this.crawlJobsFile)) {
+      this.crawlJobs = JSON.parse(fs.readFileSync(this.crawlJobsFile, 'utf8')) as CrawlStatusResponse[];
+    }
+    if (fs.existsSync(this.auditLogsFile)) {
+      this.auditLogs = JSON.parse(fs.readFileSync(this.auditLogsFile, 'utf8')) as AdminAuditEntry[];
+    }
+    if (fs.existsSync(this.feedbackFile)) {
+      this.feedbackEntries = JSON.parse(fs.readFileSync(this.feedbackFile, 'utf8')) as FeedbackEntry[];
+    }
+
     if (fs.existsSync(this.sessionsFile)) {
       const arr = JSON.parse(fs.readFileSync(this.sessionsFile, 'utf8')) as SessionState[];
       const nowSec = Math.floor(Date.now() / 1000);
@@ -236,6 +274,50 @@ export class LocalKnowledgeAndSessionStore {
       }
     }
     this.persist();
+  }
+
+  private recordCrawlJob(job: CrawlStatusResponse): void {
+    this.crawlJobs.unshift(job);
+    this.crawlJobs = this.crawlJobs.slice(0, 50);
+    this.writeAtomic(this.crawlJobsFile, JSON.stringify(this.crawlJobs, null, 2));
+  }
+
+  listCrawlJobs(): CrawlStatusResponse[] {
+    return [...this.crawlJobs];
+  }
+
+  recordAuditLog(action: string, actor: string, details: string): void {
+    this.auditLogs.unshift({
+      id: `audit-${crypto.randomUUID().slice(0, 8)}`,
+      timestamp: new Date().toISOString(),
+      action,
+      actor,
+      details,
+    });
+    this.auditLogs = this.auditLogs.slice(0, 200);
+    this.writeAtomic(this.auditLogsFile, JSON.stringify(this.auditLogs, null, 2));
+  }
+
+  listAuditLogs(): AdminAuditEntry[] {
+    return [...this.auditLogs];
+  }
+
+  recordFeedback(conversationId: string, rating: 'helpful' | 'not_helpful', comment?: string): FeedbackEntry {
+    const entry: FeedbackEntry = {
+      id: `fb-${crypto.randomUUID().slice(0, 8)}`,
+      conversation_id: conversationId.slice(0, 128),
+      rating,
+      comment: comment ? comment.slice(0, 500) : undefined,
+      timestamp: new Date().toISOString(),
+    };
+    this.feedbackEntries.unshift(entry);
+    this.feedbackEntries = this.feedbackEntries.slice(0, 500);
+    this.writeAtomic(this.feedbackFile, JSON.stringify(this.feedbackEntries, null, 2));
+    return entry;
+  }
+
+  listFeedback(): FeedbackEntry[] {
+    return [...this.feedbackEntries];
   }
 
   private writeAtomic(filePath: string, content: string): void {
@@ -265,6 +347,8 @@ export class LocalKnowledgeAndSessionStore {
         const metricValue = row[1].trim();
         if (!metricName || !metricValue) continue;
         const factId = `ext-${crypto.createHash('md5').update(`${doc.canonical_url}::${metricName}`).digest('hex').slice(0, 10)}`;
+        const isCurrencyInr = metricValue.includes('₹');
+        const hasValidDate = /^\d{4}-\d{2}-\d{2}/.test(doc.effective_date);
         const candidate: StructuredFact = {
           fact_id: factId,
           product_slug: slug,
@@ -273,13 +357,25 @@ export class LocalKnowledgeAndSessionStore {
           fact_type: metricName.toLowerCase().includes('fee') || metricName.toLowerCase().includes('charge') ? 'fee' : 'eligibility',
           metric_name: metricName,
           metric_value: metricValue,
-          unit: metricValue.includes('₹') ? 'INR' : 'policy',
+          unit: isCurrencyInr ? 'INR' : 'policy',
+          currency: isCurrencyInr ? 'INR' : null,
           conditions: row[2] ?? `Extracted from ${doc.title}`,
+          publication_date: doc.published_at,
           effective_date: doc.effective_date,
+          effective_end_date: doc.effective_end_date ?? null,
+          source_doc_id: doc.doc_id,
           source_url: doc.canonical_url,
+          source_section: doc.section_headings?.[0] ?? doc.category,
           doc_version: doc.version,
           status: 'CURRENT',
+          validation_status: hasValidDate && metricValue.length <= 400 ? 'VALIDATED' : 'PENDING_VALIDATION',
+          extracted_at: new Date().toISOString(),
+          reviewer_metadata: 'automated_table_extractor_v2',
         };
+
+        if (candidate.validation_status !== 'VALIDATED') {
+          continue;
+        }
 
         const existingIdx = this.facts.findIndex((f) => f.fact_id === factId);
         if (existingIdx >= 0) {
@@ -329,13 +425,18 @@ export class LocalKnowledgeAndSessionStore {
       return 'unchanged';
     }
     for (const d of sameUrl) {
-      if (d.status === 'CURRENT') d.status = 'SUPERSEDED';
+      if (d.status === 'CURRENT') {
+        d.status = 'SUPERSEDED';
+        d.effective_end_date = incoming.effective_date;
+      }
     }
     const nextDoc: CanonicalDocument = {
       ...incoming,
       version: latest.version + 1,
+      previous_version: latest.version,
       doc_id: `${incoming.doc_id}-v${latest.version + 1}`,
       status: 'CURRENT',
+      indexing_status: 'INDEXED',
     };
     this.docs.push(nextDoc);
     this.extractAndDetectConflicts(nextDoc);
@@ -436,9 +537,12 @@ export class LocalKnowledgeAndSessionStore {
       this.lastCrawl = {
         job_id: jobId,
         status: 'COMPLETED',
+        crawl_status: 'COMPLETED',
+        indexing_status: 'INDEXED',
         trigger: options.trigger,
         started_at: started.toISOString(),
         finished_at: finished.toISOString(),
+        duration_ms: finished.getTime() - started.getTime(),
         last_successful_update: finished.toISOString(),
         next_scheduled_refresh: new Date(
           finished.getTime() + this.autoRefreshIntervalSeconds * 1000,
@@ -450,8 +554,10 @@ export class LocalKnowledgeAndSessionStore {
         duplicates_collapsed: 0,
         stale_documents: this.countStaleDocuments(),
         unresolved_conflicts: this.conflicts.length,
+        retry_count: 0,
         failures: [],
       };
+      this.recordCrawlJob(this.lastCrawl);
       return this.getCrawlStatus();
     }
 
@@ -534,10 +640,13 @@ export class LocalKnowledgeAndSessionStore {
     const finished = new Date();
     this.lastCrawl = {
       job_id: jobId,
-      status: failures.length > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+      status: failures.length > 0 ? (indexed > 0 ? 'COMPLETED_WITH_ERRORS' : 'FAILED') : 'COMPLETED',
+      crawl_status: failures.length > 0 ? (indexed > 0 ? 'PARTIAL_FAILURE' : 'FAILED') : 'COMPLETED',
+      indexing_status: indexed > 0 ? 'INDEXED' : failures.length > 0 ? 'FAILED' : 'INDEXED',
       trigger: options.trigger,
       started_at: started.toISOString(),
       finished_at: finished.toISOString(),
+      duration_ms: finished.getTime() - started.getTime(),
       last_successful_update:
         indexed > 0 ? finished.toISOString() : this.lastCrawl.last_successful_update,
       next_scheduled_refresh: new Date(
@@ -550,8 +659,10 @@ export class LocalKnowledgeAndSessionStore {
       duplicates_collapsed: duplicates,
       stale_documents: this.countStaleDocuments(),
       unresolved_conflicts: this.conflicts.length,
+      retry_count: 0,
       failures,
     };
+    this.recordCrawlJob(this.lastCrawl);
     return this.getCrawlStatus();
   }
 
@@ -722,12 +833,16 @@ export class LocalKnowledgeAndSessionStore {
     }
 
     const finished = new Date();
+    const failedAll = failures.length > 0 && indexed === 0;
     this.lastCrawl = {
       job_id: jobId,
-      status: failures.length > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+      status: failedAll ? 'FAILED' : failures.length > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+      crawl_status: failedAll ? 'FAILED' : failures.length > 0 ? 'PARTIAL_FAILURE' : 'COMPLETED',
+      indexing_status: failedAll ? 'FAILED' : 'INDEXED',
       trigger: options.trigger,
       started_at: started.toISOString(),
       finished_at: finished.toISOString(),
+      duration_ms: finished.getTime() - started.getTime(),
       last_successful_update:
         indexed > 0 ? finished.toISOString() : this.lastCrawl.last_successful_update,
       next_scheduled_refresh: new Date(
@@ -740,8 +855,10 @@ export class LocalKnowledgeAndSessionStore {
       duplicates_collapsed: duplicatesCollapsed,
       stale_documents: this.countStaleDocuments(),
       unresolved_conflicts: this.conflicts.length,
+      retry_count: 0,
       failures,
     };
+    this.recordCrawlJob(this.lastCrawl);
     return this.getCrawlStatus();
   }
 

@@ -1,6 +1,8 @@
 import type {
   AssistantResponsePayload,
   AssistantSectionBlock,
+  ClaimEvidenceItem,
+  EvidenceStatus,
   LanguagePreference,
   SourceCitation,
   SupportedLanguage,
@@ -56,23 +58,48 @@ interface BackendCitationDTO {
   title: string;
   url: string;
   category: string;
+  section?: string | null;
+  page_number?: number | null;
+  published_at?: string | null;
+  crawled_at?: string | null;
   effective_date: string;
   version: number;
   status: 'CURRENT' | 'SUPERSEDED' | 'CONFLICTING';
+  evidence_status?: EvidenceStatus;
   snippet: string;
   relevance_score?: number;
+}
+
+interface BackendClaimEvidenceDTO {
+  claim_text: string;
+  supported: boolean;
+  source_doc_id: string | null;
+  source_url: string | null;
+  source_version: number | null;
+  source_section: string | null;
+  supporting_quote: string | null;
+  effective_date: string | null;
+  numeric_verified: boolean;
+  status: EvidenceStatus;
+  reason: string;
 }
 
 interface BackendVerificationDTO {
   grounded: boolean;
   evidence_score: number;
+  evidence_status?: EvidenceStatus;
   claims_checked: number;
   claims_supported: number;
+  numeric_claims_checked?: number;
+  numeric_claims_supported?: number;
   has_conflict_warning: boolean;
   conflict_details: string | null;
   engine_mode?: 'dual_engine' | 'structured_facts' | 'hybrid_rag' | 'guardrail';
   facts_matched?: number;
   citation_domains_verified?: boolean;
+  rejected_claims?: string[];
+  warnings?: string[];
+  evidence_items?: BackendClaimEvidenceDTO[];
 }
 
 interface BackendChatResponseDTO {
@@ -99,11 +126,33 @@ function mapCitations(items: BackendCitationDTO[]): SourceCitation[] {
     title: c.title,
     url: c.url,
     category: c.category,
+    section: c.section ?? null,
+    pageNumber: c.page_number ?? null,
+    publishedAt: c.published_at ?? null,
+    crawledAt: c.crawled_at ?? null,
     effectiveDate: c.effective_date,
     version: c.version,
     status: c.status,
+    evidenceStatus: c.evidence_status,
     snippet: c.snippet,
     relevanceScore: c.relevance_score,
+  }));
+}
+
+function mapEvidenceItems(items?: BackendClaimEvidenceDTO[]): ClaimEvidenceItem[] | undefined {
+  if (!items || items.length === 0) return undefined;
+  return items.map((i) => ({
+    claimText: i.claim_text,
+    supported: i.supported,
+    sourceDocId: i.source_doc_id,
+    sourceUrl: i.source_url,
+    sourceVersion: i.source_version,
+    sourceSection: i.source_section,
+    supportingQuote: i.supporting_quote,
+    effectiveDate: i.effective_date,
+    numericVerified: i.numeric_verified,
+    status: i.status,
+    reason: i.reason,
   }));
 }
 
@@ -440,13 +489,19 @@ export const apiChatResponseService: ChatResponseService & {
           ? {
               grounded: data.verification.grounded,
               evidenceScore: data.verification.evidence_score,
+              evidenceStatus: data.verification.evidence_status,
               claimsChecked: data.verification.claims_checked,
               claimsSupported: data.verification.claims_supported,
+              numericClaimsChecked: data.verification.numeric_claims_checked,
+              numericClaimsSupported: data.verification.numeric_claims_supported,
               hasConflictWarning: data.verification.has_conflict_warning,
               conflictDetails: data.verification.conflict_details,
               engineMode: data.verification.engine_mode,
               factsMatched: data.verification.facts_matched,
               citationDomainsVerified: data.verification.citation_domains_verified,
+              rejectedClaims: data.verification.rejected_claims,
+              warnings: data.verification.warnings,
+              evidenceItems: mapEvidenceItems(data.verification.evidence_items),
             }
           : undefined,
         latencyMs: data.latency_ms,

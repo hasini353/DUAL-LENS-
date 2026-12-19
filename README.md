@@ -2,7 +2,7 @@
 
 **Team Dual Lens** · Dandu Yaswanth Kumar & Gundubogula Hasini  
 **Challenge:** AU Small Finance Bank — AI Discovery Challenge (AUreka 2026)  
-**Repository:** https://github.com/hasini353/AUBANK
+**Repository:** https://github.com/hasini353/DUAL-LENS-
 
 > Proposed prototype/solution for the AU Bank AI Discovery Challenge. Not an official AU Small Finance Bank production deployment.
 
@@ -160,15 +160,23 @@ python eval/run_benchmark.py
 
 ## 6. Measured Evaluation Results (`eval/results/latest_report.md`)
 
-Executed locally (`local_zero_cloud_credit`) on the **63-case** dataset across all 8 required challenge categories:
+Executed locally (`local_zero_cloud_credit`) on the **300-question benchmark** (`dataset_version: 2026.12-300q-v1`, `200 dev + 100 stratified held_out`, across all 8 required challenge categories):
 
-- **Decision / Refusal / Escalation Accuracy:** `100.0%` (`63 / 63`)
-- **Grounded Rate / Hallucination Rate:** `100.0%` grounded / `0.0%` hallucination
-- **Citation Domain Accuracy / Claim Coverage / Recall@5:** `100.0%`
-- **Language Breakdown:** `EN 49/49` · `Hinglish 8/8` · `HI 6/6`
-- **Latency (p50 / p95):** `7.28 ms` / `11.15 ms`
-- **Concurrent Burst Test:** `25 / 25` simultaneous requests succeeded in `83.2 ms`
-- **Estimated Cost / Interaction (local mode):** `$0.000005`
+- **Decision Accuracy:** `94.0%` (`282 / 300` — `dev: 190/200`, `held_out: 92/100`, `18` failures logged honestly in `eval/results/latest_report.json`)
+- **Refusal / Escalation Accuracy:** `100.0%` / `100.0%`
+- **Grounded Rate / Unsupported-Claim / Hallucination Rate:** `100.0%` / `0.0%` / `0.0%`
+- **Citation Precision / Coverage / Domain Accuracy:** `100.0%` / `99.6%` / `100.0%`
+- **Retrieval Recall@5:** `95.8%`
+- **Language Breakdown:** `EN 235/252` · `Hinglish 31/32` · `HI 16/16`
+- **Latency (p50 / p95 / p99):** `6.95 ms` / `9.32 ms` / `11.14 ms`
+- **Concurrent Burst Test:** `25 / 25` simultaneous requests succeeded in `166.35 ms`
+- **Average Marginal Cost / Interaction (local mode):** `$0.000005`
+- **Human Evaluation:** `PENDING_HUMAN_REVIEW` — blank 2-reviewer `0–2` rubric for all 100 held-out cases is in `eval/human_eval_rubric.csv`.
+
+### Documentation Index
+- [Architecture](docs/ARCHITECTURE.md) · [API Reference](docs/API.md) · [Widget Integration](docs/WIDGET_INTEGRATION.md)
+- [Database & Crawler](docs/DATABASE_AND_CRAWLER.md) · [Security & Known Limitations](docs/SECURITY_AND_LIMITATIONS.md)
+- [Free Prototype Deployment](docs/DEPLOY_FREE_PROTOTYPE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Evaluation Report](eval/EVALUATION_REPORT.md)
 
 ---
 

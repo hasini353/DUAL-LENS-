@@ -81,7 +81,14 @@ export class MetricsCollector {
       cache_hits: this.cacheHits,
       p50_latency_ms: percentile(sorted, 50),
       p95_latency_ms: percentile(sorted, 95),
+      p99_latency_ms: percentile(sorted, 99),
+      error_rate:
+        this.totalRequests > 0
+          ? Number((this.totalErrors / this.totalRequests).toFixed(4))
+          : 0,
       avg_cost_per_interaction_usd: avgCost,
+      marginal_cost_per_query_usd: avgCost,
+      allocated_shared_infra_note: 'Local zero-credit mode; AWS ingestion/RDS amortization applies in cloud deployment.',
       total_estimated_cost_usd: Number(this.totalCostUsd.toFixed(6)),
       total_input_tokens: this.totalInputTokens,
       total_output_tokens: this.totalOutputTokens,

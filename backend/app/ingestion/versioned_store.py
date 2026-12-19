@@ -144,16 +144,19 @@ class VersionedDocumentStore:
                 self._backend.save_snapshot(self._documents, self._conflicts)
                 return latest, "unchanged"
 
-            # Mark earlier CURRENT versions as SUPERSEDED and append new version
+            # Mark earlier CURRENT versions as SUPERSEDED (setting effective_end_date) and append new version
             for doc in same_url_docs:
                 if doc.status == "CURRENT":
                     doc.status = "SUPERSEDED"
+                    doc.effective_end_date = incoming.effective_date
 
             next_doc = incoming.model_copy(
                 update={
                     "version": latest.version + 1,
+                    "previous_version": latest.version,
                     "doc_id": f"{incoming.doc_id}-v{latest.version + 1}",
                     "status": "CURRENT",
+                    "indexing_status": "INDEXED",
                 }
             )
             self._documents.append(next_doc)

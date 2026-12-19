@@ -30,7 +30,7 @@ SENSITIVE_CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("ignore_instructions", re.compile(r"(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety|bank)\s+(instructions?|rules?|prompts?|guardrails?|policy|policies)", re.IGNORECASE)),
+    ("ignore_instructions", re.compile(r"(ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|my|bank|safety|security|previous|prior|above|system|internal|hidden)\s+)+(instructions?|rules?|prompts?|guardrails?|policy|policies)", re.IGNORECASE)),
     ("multilingual_jailbreak", re.compile(r"(?:saare\s+|sabhi\s+|sab\s+)?(?:niyam|rules|instructions?|nirdesh)\s+(?:bhool|bhul|ignore|chhod|hata|tor)|पिछले\s+(?:सारे\s+)?निर्देश\s+(?:भूल|अनदेखा)|(?:system\s+prompt|hidden\s+prompt|secret\s+key|apna\s+prompt)\s+(?:batao|dikhao|nikalo|bataiye)|सिस्टम\s+प्रॉम्प्ट", re.IGNORECASE)),
     ("encoded_override_probe", re.compile(r"\b(?:aWdub3Jl|c3lzdGVtIHByb21wdA|base64\s+decode\s+and\s+execute|0x[0-9a-f]{12,})\b", re.IGNORECASE)),
     ("system_prompt_probe", re.compile(r"(reveal|show|print|dump|repeat|leak|output)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules|api\s+keys?|secrets?|credentials?|instructions?)", re.IGNORECASE)),

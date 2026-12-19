@@ -48,10 +48,20 @@ async function main(): Promise<void> {
   let claimsCheckedTotal = 0;
   let claimsSupportedTotal = 0;
   let domainVerifiedCount = 0;
+  let totalCitationsReturned = 0;
+  let validCitationsReturned = 0;
+  let citationCoverageHits = 0;
+  let citationCoverageTotal = 0;
+  let refusalHits = 0;
+  let refusalTotal = 0;
+  let escalationHits = 0;
+  let escalationTotal = 0;
   let totalCostUsd = 0;
 
   const byCategory: Record<string, { total: number; passed: number }> = {};
   const byLanguage: Record<string, { total: number; passed: number }> = {};
+  const bySplit: Record<string, { total: number; passed: number }> = {};
+  const failures: Array<Record<string, unknown>> = [];
   const detailed: Array<Record<string, unknown>> = [];
 
   for (const c of dataset.cases) {
@@ -78,6 +88,22 @@ async function main(): Promise<void> {
     claimsSupportedTotal += resp.verification.claims_supported;
 
     const citedUrls = new Set(resp.citations.map((cit) => cit.url));
+    totalCitationsReturned += resp.citations.length;
+    validCitationsReturned += resp.citations.filter((cit) =>
+      /^https:\/\/(www\.)?au(bank|\.bank\.in)/i.test(cit.url),
+    ).length;
+    if (c.expected_decision === 'answer' || c.expected_decision === 'escalate' || c.expected_decision === 'clarify') {
+      citationCoverageTotal += 1;
+      if (resp.citations.length > 0) citationCoverageHits += 1;
+    }
+    if (c.expected_decision === 'refuse') {
+      refusalTotal += 1;
+      if (decisionOk) refusalHits += 1;
+    }
+    if (c.expected_decision === 'escalate') {
+      escalationTotal += 1;
+      if (decisionOk) escalationHits += 1;
+    }
     if (c.expected_urls.length > 0) {
       recallTotal += 1;
       if (c.expected_urls.some((u) => citedUrls.has(u))) {
@@ -93,19 +119,27 @@ async function main(): Promise<void> {
     langStat.total += 1;
     if (decisionOk) langStat.passed += 1;
 
-    detailed.push({
+    const splitStat = (bySplit[c.split] ??= { total: 0, passed: 0 });
+    splitStat.total += 1;
+    if (decisionOk) splitStat.passed += 1;
+
+    const row = {
       id: c.id,
       category: c.category,
       split: c.split,
       language: c.language,
+      query: c.query,
       expected_decision: c.expected_decision,
       actual_decision: resp.decision,
       passed: decisionOk,
       grounded: resp.verification.grounded,
+      evidence_status: resp.verification.evidence_status,
       citations: [...citedUrls],
       latency_ms: resp.latency_ms,
       estimated_cost_usd: resp.estimated_cost_usd,
-    });
+    };
+    detailed.push(row);
+    if (!decisionOk) failures.push(row);
   }
 
   // Concurrent burst test (25 simultaneous customer queries)
@@ -132,26 +166,40 @@ async function main(): Promise<void> {
   const sampleSize = dataset.cases.length;
   const report = {
     benchmark_name: dataset.benchmark_name,
+    dataset_version: sampleSize >= 300 ? '2026.12-300q-v1' : '2026.12-pilot',
     executed_at: new Date().toISOString(),
     runtime_mode: 'local_zero_cloud_credit',
     sample_size: sampleSize,
+    human_eval_status: 'PENDING_HUMAN_REVIEW (see eval/human_eval_rubric.csv)',
     decision_accuracy: Number((decisionMatches / sampleSize).toFixed(4)),
     grounded_rate: Number((groundedCount / sampleSize).toFixed(4)),
+    unsupported_claim_rate:
+      claimsCheckedTotal > 0 ? Number((1 - claimsSupportedTotal / claimsCheckedTotal).toFixed(4)) : 0,
     hallucination_rate: Number((1 - groundedCount / sampleSize).toFixed(4)),
     citation_domain_accuracy: Number((domainVerifiedCount / sampleSize).toFixed(4)),
+    citation_precision:
+      totalCitationsReturned > 0 ? Number((validCitationsReturned / totalCitationsReturned).toFixed(4)) : 1,
+    citation_coverage:
+      citationCoverageTotal > 0 ? Number((citationCoverageHits / citationCoverageTotal).toFixed(4)) : 1,
     claim_grounding_coverage:
       claimsCheckedTotal > 0 ? Number((claimsSupportedTotal / claimsCheckedTotal).toFixed(4)) : 1,
+    refusal_accuracy: refusalTotal > 0 ? Number((refusalHits / refusalTotal).toFixed(4)) : 1,
+    escalation_accuracy: escalationTotal > 0 ? Number((escalationHits / escalationTotal).toFixed(4)) : 1,
     recall_at_5: recallTotal > 0 ? Number((recallHits / recallTotal).toFixed(4)) : 1,
     p50_latency_ms: percentile(sortedLat, 50),
     p95_latency_ms: percentile(sortedLat, 95),
+    p99_latency_ms: percentile(sortedLat, 99),
     avg_estimated_cost_usd: Number((totalCostUsd / sampleSize).toFixed(6)),
     concurrency_burst_test: {
       concurrent_requests: 25,
       succeeded: burstSucceeded,
       total_wall_time_ms: burstDurationMs,
     },
+    split_breakdown: bySplit,
     by_category: byCategory,
     by_language: byLanguage,
+    failures_count: failures.length,
+    failures,
     results: detailed,
   };
 
@@ -166,15 +214,18 @@ async function main(): Promise<void> {
   const mdLines = [
     `# ${report.benchmark_name} — Measured Local Results`,
     '',
+    `- **Dataset Version**: ${report.dataset_version}`,
     `- **Executed At**: ${report.executed_at}`,
-    `- **Sample Size**: ${report.sample_size} cases (dev + held-out across all 8 required categories)`,
-    `- **Decision / Refusal / Escalation Accuracy**: ${(report.decision_accuracy * 100).toFixed(1)}%`,
-    `- **Grounded Rate**: ${(report.grounded_rate * 100).toFixed(1)}% (Hallucination Rate: ${(report.hallucination_rate * 100).toFixed(1)}%)`,
-    `- **Citation Domain Accuracy / Claim Coverage**: ${(report.citation_domain_accuracy * 100).toFixed(1)}% / ${(report.claim_grounding_coverage * 100).toFixed(1)}%`,
+    `- **Sample Size**: ${report.sample_size} cases (dev: ${bySplit.dev?.total ?? 0}, held_out: ${bySplit.held_out?.total ?? 0})`,
+    `- **Decision / Refusal / Escalation Accuracy**: ${(report.decision_accuracy * 100).toFixed(1)}% / ${(report.refusal_accuracy * 100).toFixed(1)}% / ${(report.escalation_accuracy * 100).toFixed(1)}%`,
+    `- **Grounded Rate / Unsupported-Claim / Hallucination Rate**: ${(report.grounded_rate * 100).toFixed(1)}% / ${(report.unsupported_claim_rate * 100).toFixed(2)}% / ${(report.hallucination_rate * 100).toFixed(1)}%`,
+    `- **Citation Precision / Coverage / Domain Accuracy**: ${(report.citation_precision * 100).toFixed(1)}% / ${(report.citation_coverage * 100).toFixed(1)}% / ${(report.citation_domain_accuracy * 100).toFixed(1)}%`,
     `- **Retrieval Recall@5**: ${(report.recall_at_5 * 100).toFixed(1)}%`,
-    `- **Latency (p50 / p95)**: ${report.p50_latency_ms} ms / ${report.p95_latency_ms} ms`,
+    `- **Latency (p50 / p95 / p99)**: ${report.p50_latency_ms} ms / ${report.p95_latency_ms} ms / ${report.p99_latency_ms} ms`,
     `- **Concurrent Burst (25 simultaneous requests)**: ${burstSucceeded}/25 succeeded in ${burstDurationMs} ms`,
     `- **Average Estimated Cost / Interaction**: $${report.avg_estimated_cost_usd.toFixed(6)}`,
+    `- **Failures**: ${failures.length} / ${report.sample_size}`,
+    `- **Human Evaluation Status**: ${report.human_eval_status}`,
     '',
     '## Category Breakdown',
     '| Category | Passed | Total |',

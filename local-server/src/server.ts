@@ -123,8 +123,12 @@ function sendJson(
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
     'Cache-Control': 'no-store',
   };
+  if (process.env.APP_ENV && process.env.APP_ENV !== 'local') {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
   if (corsOrigin) {
     headers['Access-Control-Allow-Origin'] = corsOrigin;
     if (corsOrigin !== '*') headers['Vary'] = 'Origin';
@@ -250,6 +254,79 @@ export function createHttpServer(runtime: AppRuntime): http.Server {
         return;
       }
 
+      if (req.method === 'POST' && pathname === `${prefix}/search`) {
+        const rawBody = await readJsonBody(req);
+        if (!rawBody.query || typeof rawBody.query !== 'string' || !rawBody.query.trim()) {
+          sendJson(res, 422, { detail: 'query must be a non-empty string' }, req, origins);
+          return;
+        }
+        const topK = typeof rawBody.top_k === 'number' && rawBody.top_k >= 1 && rawBody.top_k <= 10 ? rawBody.top_k : 5;
+        const t0 = performance.now();
+        const result = await runtime.orchestrator.handleChat(
+          {
+            query: rawBody.query.trim(),
+            conversation_id: typeof rawBody.conversation_id === 'string' ? rawBody.conversation_id : 'search-ephemeral',
+            requested_date: typeof rawBody.requested_date === 'string' ? rawBody.requested_date : null,
+          },
+          getClientIp(req),
+        );
+        sendJson(res, 200, {
+          api_version: runtime.config.apiVersion,
+          query: rawBody.query.trim(),
+          decision: result.decision,
+          detected_language: result.detected_language,
+          results: result.citations.slice(0, topK),
+          retrieval_diagnostics: result.retrieval_diagnostics ?? null,
+          latency_ms: Number((performance.now() - t0).toFixed(2)),
+        }, req, origins);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname.startsWith(`${prefix}/sessions/`)) {
+        const convId = decodeURIComponent(pathname.slice(`${prefix}/sessions/`.length));
+        const session = runtime.store.getSession(convId);
+        sendJson(res, 200, {
+          conversation_id: session.conversationId,
+          last_category: session.lastCategory,
+          last_product_tags: session.lastProductTags,
+          turn_count: session.turns.length,
+          expires_at: session.expiresAt,
+        }, req, origins);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === `${prefix}/feedback`) {
+        const body = await readJsonBody(req);
+        const rating = body.rating === 'not_helpful' ? 'not_helpful' : body.rating === 'helpful' ? 'helpful' : null;
+        if (!rating) {
+          sendJson(res, 422, { detail: 'rating must be "helpful" or "not_helpful"' }, req, origins);
+          return;
+        }
+        const convId = typeof body.conversation_id === 'string' && body.conversation_id.trim() ? body.conversation_id.trim() : 'default';
+        const comment = typeof body.comment === 'string' ? body.comment.trim() : undefined;
+        const saved = runtime.store.recordFeedback(convId, rating, comment);
+        sendJson(res, 201, saved, req, origins);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === `${prefix}/admin/feedback`) {
+        if (runtime.config.appEnv !== 'local') {
+          const auth = verifyAdminAccess(req, runtime);
+          if (!auth.ok) {
+            sendJson(res, auth.status, { detail: auth.detail }, req, origins);
+            return;
+          }
+        }
+        const list = runtime.store.listFeedback();
+        sendJson(res, 200, {
+          total: list.length,
+          helpful: list.filter((f) => f.rating === 'helpful').length,
+          not_helpful: list.filter((f) => f.rating === 'not_helpful').length,
+          entries: list.slice(0, 100),
+        }, req, origins);
+        return;
+      }
+
       if (req.method === 'DELETE' && pathname.startsWith(`${prefix}/sessions/`)) {
         const convId = decodeURIComponent(pathname.slice(`${prefix}/sessions/`.length));
         runtime.store.deleteSession(convId);
@@ -303,6 +380,11 @@ export function createHttpServer(runtime: AppRuntime): http.Server {
             : runtime.config.crawlIntervalHours * 3600;
         const mode = body.mode === 'live_sitemap' ? 'live_sitemap' : 'seed_snapshot';
         const status = runtime.rescheduleAutoRefresh(enabled, intervalSeconds, mode);
+        runtime.store.recordAuditLog(
+          'crawl_schedule_updated',
+          getClientIp(req),
+          `enabled=${enabled}, interval_seconds=${intervalSeconds}, mode=${mode}`,
+        );
         sendJson(res, 200, status, req, origins);
         return;
       }
@@ -337,7 +419,36 @@ export function createHttpServer(runtime: AppRuntime): http.Server {
                 maxUrls: typeof body.max_urls === 'number' ? body.max_urls : 5000,
               });
         runtime.orchestrator.refreshIndex();
+        runtime.store.recordAuditLog(
+          'crawl_refresh_triggered',
+          getClientIp(req),
+          `mode=${mode}, status=${status.status}, indexed=${status.urls_indexed}`,
+        );
         sendJson(res, 200, status, req, origins);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === `${prefix}/admin/crawl-jobs`) {
+        if (runtime.config.appEnv !== 'local') {
+          const auth = verifyAdminAccess(req, runtime);
+          if (!auth.ok) {
+            sendJson(res, auth.status, { detail: auth.detail }, req, origins);
+            return;
+          }
+        }
+        sendJson(res, 200, { jobs: runtime.store.listCrawlJobs() }, req, origins);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === `${prefix}/admin/audit-logs`) {
+        if (runtime.config.appEnv !== 'local') {
+          const auth = verifyAdminAccess(req, runtime);
+          if (!auth.ok) {
+            sendJson(res, auth.status, { detail: auth.detail }, req, origins);
+            return;
+          }
+        }
+        sendJson(res, 200, { logs: runtime.store.listAuditLogs() }, req, origins);
         return;
       }
 
@@ -350,7 +461,21 @@ export function createHttpServer(runtime: AppRuntime): http.Server {
           }
         }
         const includeSuperseded = url.searchParams.get('include_superseded') === 'true';
-        sendJson(res, 200, runtime.store.listDocuments(includeSuperseded), req, origins);
+        const searchQ = (url.searchParams.get('search') ?? '').trim().toLowerCase();
+        const categoryFilter = (url.searchParams.get('category') ?? '').trim().toLowerCase();
+        let docs = runtime.store.listDocuments(includeSuperseded);
+        if (searchQ) {
+          docs = docs.filter(
+            (d) =>
+              d.title.toLowerCase().includes(searchQ) ||
+              d.canonical_url.toLowerCase().includes(searchQ) ||
+              d.doc_id.toLowerCase().includes(searchQ),
+          );
+        }
+        if (categoryFilter) {
+          docs = docs.filter((d) => d.category.toLowerCase() === categoryFilter);
+        }
+        sendJson(res, 200, docs, req, origins);
         return;
       }
 
@@ -433,6 +558,11 @@ export function createHttpServer(runtime: AppRuntime): http.Server {
           version: target,
           note: `Rollback: ${typeof body.reason === 'string' ? body.reason : 'Admin rollback'}`,
         });
+        runtime.store.recordAuditLog(
+          'config_rollback',
+          getClientIp(req),
+          `target_version=${target}`,
+        );
         sendJson(res, 200, {
           status: 'rolled_back',
           active_config_version: runtime.activeConfigVersion,

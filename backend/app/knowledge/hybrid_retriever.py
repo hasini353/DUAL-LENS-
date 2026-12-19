@@ -25,6 +25,7 @@ STOP_WORDS = frozenset({
     "ka", "ki", "ko", "se", "par", "aur", "nahi", "iska", "iski", "iske", "uska",
     "uski", "uske", "isme", "agar", "toh", "bhi", "kahan", "kaunsa", "kaunsi",
     "और", "के", "की", "का", "को", "में", "से", "पर", "क्या", "हैं", "है", "कौन", "लिए", "नियम",
+    "बैंक", "बारे", "जानकारी", "दीजिए", "बताइए", "कहाँ", "देखें", "मिलेगी", "करने", "दर्ज",
 })
 
 SINGULAR_NORMALIZE: dict[str, str] = {
@@ -106,6 +107,19 @@ QUERY_EXPANSIONS: dict[str, list[str]] = {
     "लॉकर": ["locker"],
     "शिकायत": ["complaint", "grievance"],
     "जुर्माना": ["penalty", "charge"],
+    "कार्ड": ["card"],
+    "पिन": ["pin"],
+    "नियंत्रण": ["controls"],
+    "होम": ["home"],
+    "व्यक्तिगत": ["personal"],
+    "पात्रता": ["eligibility"],
+    "ग्राहक": ["customer", "support"],
+    "सहायता": ["support", "contact"],
+    "संपर्क": ["contact", "support"],
+    "नंबर": ["number", "contact"],
+    "दस्तावेज़": ["documents", "kyc"],
+    "आधिकारिक": ["official"],
+    "पोर्टल": ["portal"],
 }
 
 

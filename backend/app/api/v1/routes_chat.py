@@ -42,6 +42,43 @@ async def chat_endpoint(
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
 
+@router.get("/sessions/{conversation_id}")
+async def get_session_state(
+    conversation_id: str,
+    container: AppContainer = Depends(get_container),
+) -> dict[str, object]:
+    state = container.session_store.get(conversation_id)
+    return {
+        "conversation_id": state.conversation_id,
+        "last_category": state.last_category,
+        "last_product_tags": state.last_product_tags,
+        "turn_count": len(state.turns),
+    }
+
+
+@router.post("/search")
+async def search_endpoint(
+    payload: ChatRequest,
+    request: Request,
+    container: AppContainer = Depends(get_container),
+) -> dict[str, object]:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    client_ip = (
+        forwarded.split(",")[0].strip()
+        if forwarded
+        else (request.client.host if request.client else "anonymous")
+    )
+    res = await container.orchestrator.handle_chat(payload, client_id=client_ip)
+    return {
+        "api_version": res.api_version,
+        "query": payload.query,
+        "decision": res.decision,
+        "detected_language": res.detected_language,
+        "results": [c.model_dump() for c in res.citations],
+        "latency_ms": res.latency_ms,
+    }
+
+
 @router.delete("/sessions/{conversation_id}")
 async def clear_session(
     conversation_id: str,

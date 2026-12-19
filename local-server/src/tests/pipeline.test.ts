@@ -593,6 +593,203 @@ test('Security hardening: NFKC homoglyphs, attachment injection, XXE, SSRF redir
     assert.equal(voiceRes.status, 200);
     const voiceBody = (await voiceRes.json()) as { provider: string };
     assert.equal(voiceBody.provider, 'local_browser_speech_recommended');
+
+    // 10. Phase 2: Claim-level evidence items, fabricated numeric rejection, status classification
+    const savingsEv = await prodRuntime.orchestrator.handleChat({
+      query: 'Explain AU savings accounts',
+      conversation_id: 'reg-evidence-items',
+    });
+    assert.ok(savingsEv.verification.evidence_status);
+    assert.ok(Array.isArray(savingsEv.verification.evidence_items) && savingsEv.verification.evidence_items.length >= 1);
+    const firstEv = savingsEv.verification.evidence_items[0];
+    assert.equal(firstEv.supported, true);
+    assert.ok(firstEv.source_url?.includes('au.bank.in'));
+    assert.ok(firstEv.source_doc_id);
+    assert.ok(firstEv.supporting_quote);
+
+    const savingsHits = prodRuntime.orchestrator.verifyGrounding(
+      'AU Bank savings account charges a flat fee of ₹99,999 every single month with 42.5% penalty.',
+      [
+        {
+          document: prodRuntime.store.listDocuments(false).find((d) => d.canonical_url.includes('savings-account'))!,
+          score: 0.9,
+          bm25Score: 5,
+          vectorScore: 0.8,
+          matchedSnippet: 'Savings account overview.',
+        },
+      ],
+      [],
+      [],
+      'rag',
+      'savings fee',
+    );
+    assert.equal(savingsHits.grounded, false);
+    assert.notEqual(savingsHits.evidence_status, 'Verified');
+    assert.equal(savingsHits.numeric_claims_supported, 0);
+    assert.equal(savingsHits.numeric_claims_checked, 2);
+    assert.ok((savingsHits.rejected_claims?.length ?? 0) >= 1);
+
+    const debitConflict = await prodRuntime.orchestrator.handleChat({
+      query: 'Debit card replacement fee notice',
+      conversation_id: 'reg-conflict-status',
+    });
+    assert.equal(debitConflict.verification.evidence_status, 'Conflicting');
+
+    // 11. Phase 3 & 4: Crawl job history, previous_version/effective_end_date, audit logs, filtered docs
+    const upd1 = prodRuntime.store.upsertDocument({
+      doc_id: 'ver-test',
+      url: 'https://www.au.bank.in/test-versioning',
+      canonical_url: 'https://www.au.bank.in/test-versioning',
+      title: 'Test Versioning Doc',
+      category: 'Product pages',
+      content_type: 'html',
+      language: 'EN',
+      published_at: '2026-01-01',
+      effective_date: '2026-01-01',
+      crawled_at: new Date().toISOString(),
+      content_hash: 'hash-v1',
+      version: 1,
+      status: 'CURRENT',
+      clean_text: 'Initial version body text for versioning verification.',
+      tables: [{ caption: 'Charges', headers: ['Item', 'Amount'], rows: [['Test Card Charge', '₹250']] }],
+      product_tags: ['test'],
+    });
+    assert.equal(upd1, 'created');
+    const upd2 = prodRuntime.store.upsertDocument({
+      doc_id: 'ver-test',
+      url: 'https://www.au.bank.in/test-versioning',
+      canonical_url: 'https://www.au.bank.in/test-versioning',
+      title: 'Test Versioning Doc v2',
+      category: 'Product pages',
+      content_type: 'html',
+      language: 'EN',
+      published_at: '2026-02-01',
+      effective_date: '2026-02-01',
+      crawled_at: new Date().toISOString(),
+      content_hash: 'hash-v2',
+      version: 1,
+      status: 'CURRENT',
+      clean_text: 'Updated version body text for versioning verification.',
+      tables: [],
+      product_tags: ['test'],
+    });
+    assert.equal(upd2, 'updated_version');
+    const allVers = prodRuntime.store.listDocuments(true).filter((d) => d.canonical_url.endsWith('/test-versioning'));
+    assert.equal(allVers.length, 2);
+    const v1Doc = allVers.find((d) => d.version === 1)!;
+    const v2Doc = allVers.find((d) => d.version === 2)!;
+    assert.equal(v1Doc.status, 'SUPERSEDED');
+    assert.equal(v1Doc.effective_end_date, '2026-02-01');
+    assert.equal(v2Doc.previous_version, 1);
+    const extractedFact = prodRuntime.store.listFacts().find((f) => f.metric_name === 'Test Card Charge');
+    assert.equal(extractedFact?.currency, 'INR');
+    assert.equal(extractedFact?.validation_status, 'VALIDATED');
+
+    const jobsRes = await fetch(`${baseUrl}/api/v1/admin/crawl-jobs`, {
+      headers: { 'X-Admin-Token': 'super-secret-prod-token-123' },
+    });
+    assert.equal(jobsRes.status, 200);
+    const jobsBody = (await jobsRes.json()) as { jobs: Array<{ job_id: string }> };
+    assert.ok(jobsBody.jobs.length >= 1);
+
+    const searchDocsRes = await fetch(`${baseUrl}/api/v1/admin/documents?search=versioning&include_superseded=true`, {
+      headers: { 'X-Admin-Token': 'super-secret-prod-token-123' },
+    });
+    assert.equal(searchDocsRes.status, 200);
+    const searchDocs = (await searchDocsRes.json()) as Array<{ version: number }>;
+    assert.equal(searchDocs.length, 2);
+
+    // 12. Phase 5, 6 & 7: Retrieval diagnostics, stage latency, EN/HI/Hinglish parity, CSP header, p99 telemetry
+    const diagRes = await fetch(`${baseUrl}/api/v1/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'What documents are required to open an AU savings account?' }),
+    });
+    assert.equal(diagRes.status, 200);
+    assert.ok(diagRes.headers.get('content-security-policy')?.includes("default-src 'none'"));
+    const diagBody = (await diagRes.json()) as {
+      retrieval_diagnostics?: { retrieved_doc_ids: string[]; retrieval_ms: number };
+      latency_breakdown?: { retrieval_ms: number; total_ms: number };
+    };
+    assert.ok((diagBody.retrieval_diagnostics?.retrieved_doc_ids.length ?? 0) >= 1);
+    assert.equal(typeof diagBody.latency_breakdown?.retrieval_ms, 'number');
+
+    const parityGroups: Array<Array<{ lang: string; q: string; urlPart: string }>> = [
+      [
+        { lang: 'EN', q: 'What documents are required to open an AU savings account?', urlPart: 'savings-account' },
+        { lang: 'Hinglish', q: 'AU bank me savings khata kholne ke documents kya chahiye?', urlPart: 'savings-account' },
+        { lang: 'HI', q: 'बचत खाता खोलने के लिए कौन से दस्तावेज़ चाहिए?', urlPart: 'savings-account' },
+      ],
+      [
+        { lang: 'EN', q: 'Where can I find the latest service charges?', urlPart: 'service-fee' },
+        { lang: 'Hinglish', q: 'Latest service charges aur shulk kahan dekhein?', urlPart: 'service-fee' },
+        { lang: 'HI', q: 'नवीनतम सेवा शुल्क कहाँ देख सकते हैं?', urlPart: 'service-fee' },
+      ],
+    ];
+    for (const group of parityGroups) {
+      for (const item of group) {
+        const res = await prodRuntime.orchestrator.handleChat({
+          query: item.q,
+          conversation_id: `parity-${item.lang}-${item.urlPart}`,
+        });
+        assert.equal(res.decision, 'answer', `Expected answer for ${item.lang}: ${item.q}`);
+        assert.equal(res.detected_language, item.lang);
+        assert.ok(res.citations.some((c) => c.url.includes(item.urlPart)));
+      }
+    }
+
+    const metricsSnap = prodRuntime.metrics.snapshot();
+    assert.equal(typeof metricsSnap.p99_latency_ms, 'number');
+    assert.equal(typeof metricsSnap.error_rate, 'number');
+    assert.equal(typeof metricsSnap.marginal_cost_per_query_usd, 'number');
+
+    // 13. Phase 8, 9 & 10: /search, GET /sessions/{id}, POST /feedback, and 50-concurrent-user load test
+    const searchRes = await fetch(`${baseUrl}/api/v1/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Fixed deposit senior citizen', top_k: 3 }),
+    });
+    assert.equal(searchRes.status, 200);
+    const searchBody = (await searchRes.json()) as { results: Array<{ url: string }> };
+    assert.ok(searchBody.results.some((r) => r.url.includes('fixed-deposit')));
+
+    const sessRes = await fetch(`${baseUrl}/api/v1/sessions/parity-EN-savings-account`);
+    assert.equal(sessRes.status, 200);
+    const sessBody = (await sessRes.json()) as { turn_count: number };
+    assert.ok(sessBody.turn_count >= 1);
+
+    const fbRes = await fetch(`${baseUrl}/api/v1/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_id: 'fb-test', rating: 'helpful', comment: 'Clear citations' }),
+    });
+    assert.equal(fbRes.status, 201);
+
+    const fbAdminRes = await fetch(`${baseUrl}/api/v1/admin/feedback`, {
+      headers: { 'X-Admin-Token': 'super-secret-prod-token-123' },
+    });
+    assert.equal(fbAdminRes.status, 200);
+    const fbAdmin = (await fbAdminRes.json()) as { total: number; helpful: number };
+    assert.equal(fbAdmin.total, 1);
+    assert.equal(fbAdmin.helpful, 1);
+
+    // 50-concurrent-user load burst
+    const loadResults = await Promise.all(
+      Array.from({ length: 50 }, (_, idx) =>
+        fetch(`${baseUrl}/api/v1/chat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': `198.51.100.${(idx % 50) + 1}`,
+          },
+          body: JSON.stringify({
+            query: idx % 2 === 0 ? 'What documents are required to open an account?' : 'Where can I find the latest schedule of charges?',
+            conversation_id: `load-user-${idx}`,
+          }),
+        }).then((r) => r.status),
+      ),
+    );
+    assert.equal(loadResults.filter((s) => s === 200).length, 50);
   } finally {
     prodRuntime.stopAutoRefresh();
     await new Promise<void>((resolve) => server.close(() => resolve()));

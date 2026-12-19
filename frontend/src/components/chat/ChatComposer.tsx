@@ -564,7 +564,7 @@ export function ChatComposer({
             title={
               voiceStatus === 'recording'
                 ? 'Stop microphone'
-                : 'Start voice input'
+                : 'Start voice input (Browser Speech preview — AWS Transcribe planned)'
             }
             disabled={isGenerating}
             onClick={handleVoiceToggle}

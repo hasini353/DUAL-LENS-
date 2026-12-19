@@ -152,7 +152,15 @@ class MetricsCollector:
                 "cache_hits": self.cache_hits,
                 "p50_latency_ms": _percentile(sorted_lat, 50),
                 "p95_latency_ms": _percentile(sorted_lat, 95),
+                "p99_latency_ms": _percentile(sorted_lat, 99),
+                "error_rate": (
+                    round(self.total_errors / self.total_requests, 4)
+                    if self.total_requests
+                    else 0.0
+                ),
                 "avg_cost_per_interaction_usd": avg_cost,
+                "marginal_cost_per_query_usd": avg_cost,
+                "allocated_shared_infra_note": "Local zero-credit mode; AWS ingestion/RDS amortization applies in cloud deployment.",
                 "total_estimated_cost_usd": round(self.total_cost_usd, 6),
                 "total_input_tokens": self.total_input_tokens,
                 "total_output_tokens": self.total_output_tokens,

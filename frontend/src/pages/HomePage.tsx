@@ -200,6 +200,12 @@ export function HomePage({
               Navigate AU Bank accounts, cards, loans &amp; official charges
               with clarity
             </p>
+            <p
+              className="agent-backdrop__sublabel"
+              style={{ fontSize: '0.72rem', opacity: 0.78, marginTop: '-0.35rem' }}
+            >
+              AU Compass is an independent prototype and is not an official AU Bank service.
+            </p>
 
             <div
               className="agent-backdrop__suggestions"

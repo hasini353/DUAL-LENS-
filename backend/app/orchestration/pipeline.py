@@ -325,6 +325,7 @@ class CompassOrchestrator:
             guardrail_flags=[],
             route=plan.route,
             query_text=plan.resolved_query,
+            requested_date=request.requested_date,
         )
 
         llm_res = await self._llm.generate(
@@ -348,6 +349,7 @@ class CompassOrchestrator:
             guardrail_flags=output_flags,
             route=plan.route,
             query_text=plan.resolved_query,
+            requested_date=request.requested_date,
         )
 
         if not safe_ok:
@@ -359,7 +361,11 @@ class CompassOrchestrator:
                 flags=output_flags,
             )
 
-        citations = build_citations(hits[:3])
+        citations = build_citations(
+            hits[:3],
+            requested_date=request.requested_date,
+            has_conflict=verification.has_conflict_warning,
+        )
         top_doc = hits[0].document
 
         # Update session context for follow-ups

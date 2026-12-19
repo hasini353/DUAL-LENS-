@@ -218,11 +218,12 @@ export function AssistantResponseView({
           {response.verification ? (
             <span
               className="assistant-card__evidence-pill"
-              title={`Evidence score: ${Math.round(response.verification.evidenceScore * 100)}% | Approved domains verified: ${response.verification.citationDomainsVerified ? 'Yes' : 'No'}`}
+              title={`Status: ${response.verification.evidenceStatus ?? (response.verification.grounded ? 'Verified' : 'Partially verified')} | Approved domains verified: ${response.verification.citationDomainsVerified ? 'Yes' : 'No'}`}
             >
               <ShieldCheck size={12} strokeWidth={2.2} aria-hidden="true" />
               <span>
-                {response.verification.claimsSupported}/{response.verification.claimsChecked} claims verified
+                {response.verification.evidenceStatus ? `${response.verification.evidenceStatus} · ` : ''}
+                {response.verification.claimsSupported}/{response.verification.claimsChecked} claims
               </span>
             </span>
           ) : null}
@@ -371,6 +372,9 @@ export function AssistantResponseView({
                   <span className="assistant-card__source-url">{cit.url}</span>
                   <div className="assistant-card__source-meta">
                     <span>{cit.category}</span>
+                    {cit.section ? <span>Section: {cit.section}</span> : null}
+                    {cit.pageNumber ? <span>Page {cit.pageNumber}</span> : null}
+                    <span>v{cit.version} · {cit.evidenceStatus ?? cit.status}</span>
                     <span>Effective: {cit.effectiveDate}</span>
                   </div>
                 </a>
@@ -380,6 +384,52 @@ export function AssistantResponseView({
         );
       })()}
 
+      {!isGreetingTurn && response.verification?.evidenceItems && response.verification.evidenceItems.length > 0 ? (
+        <details className="assistant-card__evidence-details">
+          <summary className="assistant-card__evidence-summary">
+            <ShieldCheck size={13} strokeWidth={2.2} aria-hidden="true" />
+            <span>
+              Claim-level evidence check ({response.verification.evidenceItems.filter((i) => i.supported).length}/
+              {response.verification.evidenceItems.length} claims bound to official sources)
+            </span>
+          </summary>
+          <ul className="assistant-card__evidence-list">
+            {response.verification.evidenceItems.map((item, idx) => (
+              <li
+                key={`ev-${idx}`}
+                className={`assistant-card__evidence-item${item.supported ? '' : ' assistant-card__evidence-item--warn'}`}
+              >
+                <div className="assistant-card__evidence-row">
+                  <span className={`assistant-card__evidence-tag assistant-card__evidence-tag--${item.supported ? 'ok' : 'warn'}`}>
+                    {item.status}
+                  </span>
+                  <span className="assistant-card__evidence-claim">{item.claimText}</span>
+                </div>
+                {item.supportingQuote ? (
+                  <p className="assistant-card__evidence-quote">“{item.supportingQuote}”</p>
+                ) : null}
+                <div className="assistant-card__evidence-meta">
+                  {item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl) ? (
+                    <a
+                      href={item.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="assistant-card__evidence-link"
+                    >
+                      {item.sourceDocId ?? 'Source'} (v{item.sourceVersion ?? 1})
+                    </a>
+                  ) : (
+                    <span>{item.reason}</span>
+                  )}
+                  {item.sourceSection ? <span>{item.sourceSection}</span> : null}
+                  {item.effectiveDate ? <span>Effective: {item.effectiveDate}</span> : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+
       {!isGreetingTurn && response.verificationNote ? (
         <div className="assistant-card__verification-note">
           <Info
@@ -388,7 +438,9 @@ export function AssistantResponseView({
             className="assistant-card__verification-icon"
             aria-hidden="true"
           />
-          <span>{response.verificationNote}</span>
+          <span>
+            {response.verificationNote} · AU Compass is an independent prototype and is not an official AU Bank service.
+          </span>
         </div>
       ) : null}
 

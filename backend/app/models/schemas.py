@@ -8,7 +8,22 @@ from pydantic import BaseModel, Field
 
 SupportedLanguage = Literal["EN", "HI", "Hinglish"]
 ResponseDecision = Literal["answer", "clarify", "refuse", "escalate"]
-DocumentStatus = Literal["CURRENT", "SUPERSEDED", "CONFLICTING"]
+DocumentStatus = Literal[
+    "CURRENT",
+    "HISTORICAL",
+    "SUPERSEDED",
+    "PENDING_VALIDATION",
+    "FAILED",
+    "CONFLICTING",
+]
+EvidenceStatus = Literal[
+    "Verified",
+    "Partially verified",
+    "Historical",
+    "Superseded",
+    "Conflicting",
+    "Unavailable",
+]
 QueryRoute = Literal["rag", "facts", "hybrid", "clarify", "escalate", "refuse"]
 
 
@@ -64,18 +79,40 @@ class SourceCitation(BaseModel):
     title: str
     url: str
     category: str
+    section: str | None = None
+    page_number: int | None = None
+    published_at: str | None = None
+    crawled_at: str | None = None
     effective_date: str
     version: int
     status: DocumentStatus
+    evidence_status: EvidenceStatus = "Verified"
     snippet: str
     relevance_score: float = Field(ge=0.0, le=1.0)
+
+
+class ClaimEvidenceItem(BaseModel):
+    claim_text: str
+    supported: bool
+    source_doc_id: str | None = None
+    source_url: str | None = None
+    source_version: int | None = None
+    source_section: str | None = None
+    supporting_quote: str | None = None
+    effective_date: str | None = None
+    numeric_verified: bool = True
+    status: EvidenceStatus = "Verified"
+    reason: str = ""
 
 
 class VerificationSummary(BaseModel):
     grounded: bool
     evidence_score: float = Field(ge=0.0, le=1.0)
+    evidence_status: EvidenceStatus = "Verified"
     claims_checked: int
     claims_supported: int
+    numeric_claims_checked: int = 0
+    numeric_claims_supported: int = 0
     has_conflict_warning: bool = False
     conflict_details: str | None = None
     guardrail_flags: list[str] = Field(default_factory=list)
@@ -83,6 +120,9 @@ class VerificationSummary(BaseModel):
     facts_matched: int = 0
     citation_domains_verified: bool = True
     unsupported_claims: list[str] = Field(default_factory=list)
+    rejected_claims: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    evidence_items: list[ClaimEvidenceItem] = Field(default_factory=list)
 
 
 class ChatRequest(BaseModel):
@@ -94,6 +134,25 @@ class ChatRequest(BaseModel):
         description="Optional ISO date (YYYY-MM-DD) for point-in-time schedule lookup.",
     )
     attachment_names: list[str] = Field(default_factory=list, max_length=10)
+
+
+class RetrievalDiagnostics(BaseModel):
+    original_query: str
+    normalized_query: str
+    retrieved_doc_ids: list[str] = Field(default_factory=list)
+    bm25_scores: dict[str, float] = Field(default_factory=dict)
+    vector_scores: dict[str, float] = Field(default_factory=dict)
+    selected_evidence_count: int = 0
+    rejected_evidence_count: int = 0
+    retrieval_ms: float = 0.0
+
+
+class LatencyBreakdown(BaseModel):
+    retrieval_ms: float = 0.0
+    facts_ms: float = 0.0
+    generation_ms: float = 0.0
+    verification_ms: float = 0.0
+    total_ms: float = 0.0
 
 
 class ChatResponse(BaseModel):
@@ -113,6 +172,8 @@ class ChatResponse(BaseModel):
     follow_up_questions: list[str] = Field(default_factory=list)
     verification: VerificationSummary
     latency_ms: float
+    latency_breakdown: LatencyBreakdown | None = None
+    retrieval_diagnostics: RetrievalDiagnostics | None = None
     estimated_cost_usd: float
     cache_hit: bool = False
 
@@ -127,10 +188,15 @@ class CanonicalDocument(BaseModel):
     language: SupportedLanguage = "EN"
     published_at: str
     effective_date: str
+    effective_end_date: str | None = None
     crawled_at: str
     content_hash: str
     version: int = 1
+    previous_version: int | None = None
     status: DocumentStatus = "CURRENT"
+    indexing_status: Literal["INDEXED", "PENDING_VALIDATION", "FAILED"] = "INDEXED"
+    section_headings: list[str] = Field(default_factory=list)
+    page_count: int | None = None
     clean_text: str
     tables: list[dict[str, object]] = Field(default_factory=list)
     product_tags: list[str] = Field(default_factory=list)
@@ -152,11 +218,19 @@ class StructuredFact(BaseModel):
     metric_name: str
     metric_value: str
     unit: str = ""
+    currency: str | None = None
     conditions: str = ""
+    publication_date: str | None = None
     effective_date: str
+    effective_end_date: str | None = None
+    source_doc_id: str | None = None
     source_url: str
+    source_section: str | None = None
     doc_version: int = 1
     status: DocumentStatus = "CURRENT"
+    validation_status: Literal["VALIDATED", "PENDING_VALIDATION", "REJECTED"] = "VALIDATED"
+    extracted_at: str | None = None
+    reviewer_metadata: str | None = None
 
 
 class ConflictRecord(BaseModel):
@@ -177,10 +251,13 @@ class CrawlFailure(BaseModel):
 
 class CrawlStatusResponse(BaseModel):
     job_id: str
-    status: Literal["IDLE", "RUNNING", "COMPLETED", "COMPLETED_WITH_ERRORS"]
+    status: Literal["IDLE", "RUNNING", "COMPLETED", "COMPLETED_WITH_ERRORS", "FAILED"]
+    crawl_status: Literal["COMPLETED", "PARTIAL_FAILURE", "FAILED"] = "COMPLETED"
+    indexing_status: Literal["INDEXED", "PENDING", "FAILED"] = "INDEXED"
     trigger: Literal["startup_seed", "scheduled_24h", "admin_manual"]
     started_at: str
     finished_at: str | None = None
+    duration_ms: float = 0.0
     last_successful_update: str | None = None
     next_scheduled_refresh: str
     urls_discovered: int
@@ -190,6 +267,7 @@ class CrawlStatusResponse(BaseModel):
     duplicates_collapsed: int
     stale_documents: int
     unresolved_conflicts: int
+    retry_count: int = 0
     failures: list[CrawlFailure] = Field(default_factory=list)
     auto_refresh_enabled: bool = True
     auto_refresh_interval_seconds: int = 86400

@@ -99,7 +99,7 @@ const LOCAL_FALLBACK_ENTRIES: ReadonlyArray<{
       },
     ],
     followUps: ['Compare AU savings account variants', 'Where can I find the latest service charges?'],
-    badge: 'Local Fallback · Official URL Cited',
+    badge: 'Offline Fallback Preview — API Unavailable',
   },
   {
     keywords: ['charge', 'charges', 'fee', 'fees', 'schedule', 'shulk', 'शुल्क'],
@@ -113,7 +113,7 @@ const LOCAL_FALLBACK_ENTRIES: ReadonlyArray<{
       },
     ],
     followUps: ['What are AU savings account variants?', 'What are NEFT, RTGS and IMPS limits?'],
-    badge: 'Local Fallback · Official URL Cited',
+    badge: 'Offline Fallback Preview — API Unavailable',
   },
   {
     keywords: ['compare', 'variant', 'variants', 'zenith', 'lit', 'card', 'savings'],
@@ -133,7 +133,7 @@ const LOCAL_FALLBACK_ENTRIES: ReadonlyArray<{
       },
     ],
     followUps: ['Documents to open an account?', 'Where can I find the latest service charges?'],
-    badge: 'Local Fallback · Official URL Cited',
+    badge: 'Offline Fallback Preview — API Unavailable',
   },
 ];
 
@@ -162,7 +162,7 @@ function buildLocalFallbackResponse(query: string): WidgetMessage {
       },
     ],
     followUps: ['Documents to open an account?', 'Where can I find the latest service charges?'],
-    badge: 'Offline Fallback',
+    badge: 'Offline Fallback Preview — API Unavailable',
   };
 }
 

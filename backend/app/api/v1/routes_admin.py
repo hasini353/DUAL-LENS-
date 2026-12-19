@@ -113,10 +113,25 @@ async def trigger_crawl_refresh(
 @router.get("/documents", response_model=list[CanonicalDocument])
 async def list_documents(
     include_superseded: bool = False,
+    search: str = "",
+    category: str = "",
     _: None = Depends(require_admin_non_local),
     container: AppContainer = Depends(get_container),
 ) -> list[CanonicalDocument]:
-    return container.doc_store.list_documents(include_superseded=include_superseded)
+    docs = container.doc_store.list_documents(include_superseded=include_superseded)
+    if search.strip():
+        needle = search.strip().lower()
+        docs = [
+            d
+            for d in docs
+            if needle in d.title.lower()
+            or needle in d.canonical_url.lower()
+            or needle in d.doc_id.lower()
+        ]
+    if category.strip():
+        cat = category.strip().lower()
+        docs = [d for d in docs if d.category.lower() == cat]
+    return docs
 
 
 @router.get("/facts", response_model=list[StructuredFact])

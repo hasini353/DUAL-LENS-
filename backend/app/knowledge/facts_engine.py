@@ -29,6 +29,14 @@ class FactsEngine:
         with self._connect() as conn:
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS structured_facts (
                     fact_id TEXT PRIMARY KEY,
                     product_slug TEXT NOT NULL,
@@ -46,11 +54,22 @@ class FactsEngine:
                 )
                 """
             )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('2026.12.v1', datetime('now'))"
+            )
             conn.commit()
 
     def seed_facts(self, facts: list[StructuredFact]) -> None:
+        validated = [
+            f
+            for f in facts
+            if f.validation_status == "VALIDATED"
+            and f.metric_name.strip()
+            and f.metric_value.strip()
+            and f.source_url.startswith("https://")
+        ]
         with self._connect() as conn:
-            for f in facts:
+            for f in validated:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO structured_facts (

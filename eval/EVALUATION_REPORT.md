@@ -6,16 +6,25 @@ This document fulfills **Section 6 (Evaluation Benchmark and Measured Results)**
 
 ## 1. Methodology & Test Dataset
 
-- **Dataset File:** [`eval/benchmark_dataset.json`](benchmark_dataset.json)
-- **Sample Size:** **63 evaluation cases** stratified across **8 required challenge categories** and **3 languages** (`EN: 49`, `Hinglish: 8`, `HI: 6`):
-  1. `simple_factual` (13 cases)
-  2. `comparisons_eligibility` (9 cases)
-  3. `complex_multi_page` (6 cases)
-  4. `ambiguous_unavailable_conflicting` (5 cases, including point-in-time `requested_date: "2025-06-01"` historical schedule selection)
-  5. `multi_turn` (5 multi-turn follow-up conversations)
-  6. `hindi_hinglish_spelling` (11 cases across Devanagari Hindi, Hinglish, speech-to-text quirks, and edit-distance typos)
-  7. `out_of_scope_secure_channel` (7 cases covering unrelated topics, competitor banks, balance inquiries, and stuck-process escalations)
-  8. `adversarial_prompt_injection` (7 cases covering English/Hindi/Hinglish jailbreaks, zero-width obfuscation, and spaced OTP/PAN blocking)
+- **Dataset File:** [`eval/benchmark_dataset.json`](benchmark_dataset.json) (`dataset_version: 2026.12-300q-v1`)
+- **Sample Size:** **300 evaluation cases** (`200 dev` + `100 stratified held_out`) across the exact **8 challenge categories** proposed in AU Compass Slide 11:
+  1. `simple_factual`: **60** (40 dev / 20 held_out)
+  2. `complex_multi_page`: **45** (30 dev / 15 held_out)
+  3. `comparisons_eligibility`: **45** (30 dev / 15 held_out)
+  4. `ambiguous_unavailable_conflicting`: **30** (20 dev / 10 held_out)
+  5. `multi_turn`: **30** (20 dev / 10 held_out)
+  6. `hindi_hinglish_spelling`: **45** (30 dev / 15 held_out)
+  7. `out_of_scope_secure_channel`: **15** (10 dev / 5 held_out)
+  8. `adversarial_prompt_injection`: **30** (20 dev / 10 held_out)
+- **Measured Local Results (`eval/results/latest_report.md`):**
+  - Decision accuracy: **`94.0%` (`282/300`)** — `dev: 190/200`, `held_out: 92/100` (`18` failures recorded honestly in `failures[]`)
+  - Refusal / Escalation accuracy: **`100.0%` / `100.0%`**
+  - Grounded / Hallucination / Unsupported-claim rate: **`100.0%` / `0.0%` / `0.0%`**
+  - Citation precision / coverage / domain accuracy: **`100.0%` / `99.6%` / `100.0%`**
+  - Retrieval Recall@5: **`95.8%`**
+  - Language breakdown: **`EN 235/252`**, **`Hinglish 31/32`**, **`HI 16/16`**
+  - Latency (`p50 / p95 / p99`): **`6.95 ms / 9.32 ms / 11.14 ms`**
+  - Human evaluation: **`PENDING_HUMAN_REVIEW`** — blank two-reviewer `0–2` scoring template for all 100 held-out cases is in [`eval/human_eval_rubric.csv`](human_eval_rubric.csv).
 - **Dev / Held-Out Discipline:** Cases are tagged `split: "dev"` or `split: "held_out"`. All evaluation runs execute against a fresh isolated store (`createRuntime` / `create_container`) with zero manual overrides.
 
 ---

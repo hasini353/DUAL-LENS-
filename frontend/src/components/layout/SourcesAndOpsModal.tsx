@@ -21,9 +21,16 @@ interface CrawlStatusDTO {
   status: string;
   last_successful_update: string | null;
   next_scheduled_refresh: string;
+  urls_discovered?: number;
   urls_indexed: number;
+  urls_skipped_excluded?: number;
+  redirects_resolved?: number;
+  duplicates_collapsed?: number;
   stale_documents: number;
   unresolved_conflicts: number;
+  crawl_status?: string;
+  indexing_status?: string;
+  duration_ms?: number;
   auto_refresh_enabled?: boolean;
   auto_refresh_interval_seconds?: number;
   auto_refresh_mode?: 'seed_snapshot' | 'live_sitemap';
@@ -38,6 +45,8 @@ interface AdminMetricsDTO {
     total_requests: number;
     p50_latency_ms: number;
     p95_latency_ms: number;
+    p99_latency_ms?: number;
+    error_rate?: number;
     avg_cost_per_interaction_usd: number;
     guardrail_blocks: number;
   };
@@ -80,14 +89,15 @@ const CONTENT_GROUPS: readonly OfficialContentGroup[] = [
   'Policies & disclosures',
 ];
 
-const EMBED_SNIPPET = `<script src="https://cdn.example.com/au-compass-widget.umd.js"></script>
+const EMBED_SNIPPET = `<!-- Host dist/au-compass-widget.umd.js from your static host or CDN -->
+<script src="/dist/au-compass-widget.umd.js"></script>
 <script>
   window.AUCompass.init({
     apiBaseUrl: '${getApiBaseUrl()}',
     apiVersion: 'v1',
     placement: 'bottom-right',
     brandName: 'AU Compass',
-    defaultLanguage: 'EN'
+    defaultLanguage: 'AUTO'
   });
 </script>`;
 
@@ -96,6 +106,7 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
   const [crawlStatus, setCrawlStatus] = useState<CrawlStatusDTO | null>(null);
   const [metrics, setMetrics] = useState<AdminMetricsDTO | null>(null);
   const [conflicts, setConflicts] = useState<ConflictDTO[]>([]);
+  const [crawlJobs, setCrawlJobs] = useState<CrawlStatusDTO[]>([]);
   const [factsCount, setFactsCount] = useState<number>(0);
   const [evalSummary, setEvalSummary] = useState<EvalSummaryDTO | null>(null);
   const [adminConfig, setAdminConfig] = useState<AdminConfigDTO | null>(null);
@@ -140,7 +151,7 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
     const base = getApiBaseUrl();
     const adminHeaders = buildAdminHeaders(false);
     try {
-      const [crawlRes, metricsRes, conflictsRes, factsRes, configRes, evalRes] =
+      const [crawlRes, metricsRes, conflictsRes, factsRes, configRes, evalRes, jobsRes] =
         await Promise.all([
           fetch(`${base}/api/v1/admin/crawl/status`, { headers: adminHeaders }),
           fetch(`${base}/api/v1/admin/metrics`, { headers: adminHeaders }),
@@ -148,6 +159,7 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
           fetch(`${base}/api/v1/admin/facts`, { headers: adminHeaders }),
           fetch(`${base}/api/v1/admin/config`, { headers: adminHeaders }),
           fetch(`${base}/api/v1/eval/summary`),
+          fetch(`${base}/api/v1/admin/crawl-jobs`, { headers: adminHeaders }),
         ]);
       if (!crawlRes.ok || !metricsRes.ok) {
         setBackendOnline(false);
@@ -173,6 +185,10 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
       }
       if (evalRes.ok) {
         setEvalSummary((await evalRes.json()) as EvalSummaryDTO);
+      }
+      if (jobsRes.ok) {
+        const jData = (await jobsRes.json()) as { jobs?: CrawlStatusDTO[] };
+        setCrawlJobs(Array.isArray(jData.jobs) ? jData.jobs.slice(0, 8) : []);
       }
       setBackendOnline(true);
     } catch {
@@ -216,6 +232,10 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
   }
 
   const handleManualRefresh = async (mode: 'seed_snapshot' | 'live_sitemap') => {
+    const label = mode === 'live_sitemap' ? 'live AU Bank sitemap crawl' : 'seed snapshot refresh';
+    if (!window.confirm(`Run an on-demand ${label} now?`)) {
+      return;
+    }
     setRefreshing(true);
     setActionError(null);
     try {
@@ -478,25 +498,35 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
               {backendOnline && crawlStatus && metrics ? (
                 <div className="ops-modal__kpi-grid">
                   <div className="ops-modal__kpi">
-                    <span className="ops-modal__kpi-label">Crawl Status</span>
-                    <strong>{crawlStatus.status}</strong>
+                    <span className="ops-modal__kpi-label">Crawl / Indexing</span>
+                    <strong>
+                      {crawlStatus.crawl_status ?? crawlStatus.status} / {crawlStatus.indexing_status ?? 'INDEXED'}
+                    </strong>
                   </div>
                   <div className="ops-modal__kpi">
-                    <span className="ops-modal__kpi-label">Indexed Pages</span>
-                    <strong>{crawlStatus.urls_indexed}</strong>
+                    <span className="ops-modal__kpi-label">Discovered / Indexed</span>
+                    <strong>
+                      {crawlStatus.urls_discovered ?? crawlStatus.urls_indexed} / {crawlStatus.urls_indexed}
+                    </strong>
+                  </div>
+                  <div className="ops-modal__kpi">
+                    <span className="ops-modal__kpi-label">Skipped / Dupes / Stale</span>
+                    <strong>
+                      {crawlStatus.urls_skipped_excluded ?? 0} / {crawlStatus.duplicates_collapsed ?? 0} / {crawlStatus.stale_documents}
+                    </strong>
                   </div>
                   <div className="ops-modal__kpi">
                     <span className="ops-modal__kpi-label">Active Conflicts</span>
                     <strong>{crawlStatus.unresolved_conflicts}</strong>
                   </div>
                   <div className="ops-modal__kpi">
-                    <span className="ops-modal__kpi-label">p50 / p95 Latency</span>
+                    <span className="ops-modal__kpi-label">p50 / p95 / p99 (Local)</span>
                     <strong>
-                      {metrics.telemetry.p50_latency_ms}ms / {metrics.telemetry.p95_latency_ms}ms
+                      {metrics.telemetry.p50_latency_ms} / {metrics.telemetry.p95_latency_ms} / {metrics.telemetry.p99_latency_ms ?? metrics.telemetry.p95_latency_ms}ms
                     </strong>
                   </div>
                   <div className="ops-modal__kpi">
-                    <span className="ops-modal__kpi-label">Avg Cost / Query</span>
+                    <span className="ops-modal__kpi-label">Avg Marginal Cost</span>
                     <strong>
                       ${metrics.telemetry.avg_cost_per_interaction_usd.toFixed(6)}
                     </strong>
@@ -506,12 +536,8 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                     <strong>{metrics.telemetry.guardrail_blocks}</strong>
                   </div>
                   <div className="ops-modal__kpi">
-                    <span className="ops-modal__kpi-label">Structured Facts (Path B)</span>
-                    <strong>{factsCount}</strong>
-                  </div>
-                  <div className="ops-modal__kpi">
-                    <span className="ops-modal__kpi-label">Config Version</span>
-                    <strong>{metrics.config_version}</strong>
+                    <span className="ops-modal__kpi-label">Facts (Path B) · Jobs</span>
+                    <strong>{factsCount} · {crawlJobs.length}</strong>
                   </div>
                 </div>
               ) : (
@@ -590,10 +616,33 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                 </div>
               ) : null}
 
+              {backendOnline && crawlJobs.length > 0 ? (
+                <div className="ops-modal__section">
+                  <h3 className="ops-modal__group-title">
+                    Recent Crawl Job History (Local Store · {crawlJobs.length})
+                  </h3>
+                  <ul className="ops-modal__conflict-list">
+                    {crawlJobs.map((job) => (
+                      <li key={job.job_id} className="ops-modal__conflict-item">
+                        <strong>
+                          {job.job_id} · {job.trigger}
+                        </strong>
+                        <span>
+                          Crawl: {job.crawl_status ?? job.status} · Index: {job.indexing_status ?? 'INDEXED'} · Indexed: {job.urls_indexed}
+                          {typeof job.duration_ms === 'number' ? ` · ${job.duration_ms}ms` : ''}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
               {backendOnline && evalSummary ? (
                 <div className="ops-modal__section">
                   <h3 className="ops-modal__group-title">
-                    Evaluation Benchmark ({evalSummary.sample_size} cases)
+                    {evalSummary.sample_size >= 300
+                      ? `Full Evaluation Benchmark (${evalSummary.sample_size} cases)`
+                      : `Pilot Evaluation Benchmark (${evalSummary.sample_size} cases · Target: 300)`}
                   </h3>
                   <div className="ops-modal__kpi-grid">
                     <div className="ops-modal__kpi">

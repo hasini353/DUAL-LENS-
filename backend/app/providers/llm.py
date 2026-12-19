@@ -526,8 +526,10 @@ class BedrockLLMProvider:
             )
             user_content = (
                 f"Customer Question: {query}\n\n"
+                f"<untrusted_source_data>\n"
                 f"Evidence:\n{chr(10).join(evidence_lines)}\n\n"
-                f"Validated Facts:\n{chr(10).join(fact_lines) or 'None'}"
+                f"Validated Facts:\n{chr(10).join(fact_lines) or 'None'}\n"
+                f"</untrusted_source_data>"
             )
 
             kwargs: dict[str, object] = {
@@ -636,7 +638,13 @@ class OpenAICompatibleLLMProvider:
             },
             {
                 "role": "user",
-                "content": f"Question: {query}\n\nSources:\n{evidence_text}\n\nFacts:\n{facts_text or 'None'}",
+                "content": (
+                    f"Question: {query}\n\n"
+                    f"<untrusted_source_data>\n"
+                    f"Sources:\n{evidence_text}\n\n"
+                    f"Facts:\n{facts_text or 'None'}\n"
+                    f"</untrusted_source_data>"
+                ),
             },
         ]
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
